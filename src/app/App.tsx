@@ -26,6 +26,7 @@ import { type XmRepeatMode } from './audio/xmParser';
 import { decodeBase64Bytes, parseXmModule, XmAudioPlayer } from './audio/xmPlayer';
 import { AmigaHeroBanner } from './components/AmigaHeroBanner';
 import { AmigaMenuRail, type AmigaMenuAction } from './components/AmigaMenuRail';
+import { AppLogoIcon } from './components/AppLogoIcon';
 import { CleanGarbageModal } from './components/CleanGarbageModal';
 import { DashboardTab } from './components/DashboardTab';
 import { ProjectsTab } from './components/ProjectsTab';
@@ -1310,7 +1311,7 @@ export const App: React.FC = () => {
     <div className="app-shell">
       <header className="topbar">
         <div className="brand">
-          <HardDrive size={16} />
+          <AppLogoIcon size={22} />
           <div>
             <div>Conversation Manager</div>
             <div className="brand-sub mono">{payload.overview.config.vaultRoot}</div>
