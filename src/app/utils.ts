@@ -67,7 +67,7 @@ export async function openFileInAuxPane(
   }
 }
 
-export const GITHUB_URL = 'https://github.com/michaelniotis';
+export const GITHUB_URL = 'https://github.com/michaelniotis/antigravity-conversation-manager';
 
 export async function openExternalUrl(app: App | null, url: string): Promise<void> {
   try {

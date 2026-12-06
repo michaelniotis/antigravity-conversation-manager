@@ -4,6 +4,11 @@
   "private": true,
   "type": "module",
   "description": "Conversation Manager MCP App plugin",
+  "homepage": "https://github.com/michaelniotis/antigravity-conversation-manager",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/michaelniotis/antigravity-conversation-manager.git"
+  },
   "scripts": {
     "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit",
     "build:ui": "vite build",
