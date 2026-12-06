@@ -7,6 +7,8 @@ An MCP App plugin for **Google Antigravity** to inspect, organize, migrate, back
 > **License:** [GNU GPLv3](LICENSE)
 
 ---
+<img width="1514" height="893" alt="image" src="https://github.com/user-attachments/assets/cd9aa27d-d76e-4467-9d1a-391418f25e14" />
+
 
 ## Core Capabilities
 
