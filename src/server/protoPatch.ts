@@ -250,6 +250,98 @@ export function patchTrajectoryDbFiles(
   return updated;
 }
 
+/**
+ * Updates `workspace_uris`, binary `raw_summary` blobs across GUI + CLI summary DBs,
+ * and per-conversation `trajectory_metadata_blob` SQLite files for all conversations
+ * belonging to `projectId` (creating rotated `.bak-*` snapshots first).
+ */
+export function syncProjectWorkspaceUriInDbs(
+  paths: GeminiPaths,
+  projectId: string,
+  newFolderUri: string,
+): number {
+  const syncedConvIds = new Set<string>();
+  const newWorkspaceUris = JSON.stringify([newFolderUri]);
+
+  for (const dbPath of [paths.summariesDb, paths.cliSummariesDb]) {
+    if (!fs.existsSync(dbPath)) continue;
+    try {
+      const ro = new DatabaseSync(dbPath, { readOnly: true });
+      let matchingRows: Array<{ conversation_id: string; raw_summary?: Uint8Array | null }> = [];
+      try {
+        matchingRows = ro
+          .prepare(
+            'SELECT conversation_id, raw_summary FROM conversation_summaries WHERE project_id = ?',
+          )
+          .all(projectId) as Array<{
+          conversation_id: string;
+          raw_summary?: Uint8Array | null;
+        }>;
+      } catch {
+        matchingRows = ro
+          .prepare('SELECT conversation_id FROM conversation_summaries WHERE project_id = ?')
+          .all(projectId) as Array<{ conversation_id: string }>;
+      } finally {
+        ro.close();
+      }
+      if (matchingRows.length === 0) continue;
+      for (const mr of matchingRows) syncedConvIds.add(mr.conversation_id);
+
+      createSqliteBackup(dbPath);
+      const rw = new DatabaseSync(dbPath);
+      try {
+        rw.exec('PRAGMA busy_timeout = 3000;');
+        rw.exec('BEGIN;');
+        rw.prepare('UPDATE conversation_summaries SET workspace_uris = ? WHERE project_id = ?').run(
+          newWorkspaceUris,
+          projectId,
+        );
+        if (matchingRows.some((mr) => mr.raw_summary && mr.raw_summary.length > 0)) {
+          const stmtRaw = rw.prepare(
+            'UPDATE conversation_summaries SET raw_summary = ? WHERE conversation_id = ?',
+          );
+          for (const mr of matchingRows) {
+            if (!mr.raw_summary || mr.raw_summary.length === 0) continue;
+            try {
+              const patched = patchConversationSummaryProto(mr.raw_summary, {
+                workspaceUri: newFolderUri,
+              });
+              stmtRaw.run(patched, mr.conversation_id);
+            } catch {
+              // ignore non-protobuf row
+            }
+          }
+        }
+        rw.exec('COMMIT;');
+        try {
+          rw.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+        } catch {
+          // ignore
+        }
+      } catch (err) {
+        try {
+          rw.exec('ROLLBACK;');
+        } catch {
+          // ignore
+        }
+        throw err;
+      } finally {
+        rw.close();
+      }
+    } catch {
+      // Non-fatal if DB locked
+    }
+  }
+
+  if (syncedConvIds.size > 0) {
+    patchTrajectoryDbFiles(paths, Array.from(syncedConvIds), {
+      workspaceUri: newFolderUri,
+    });
+  }
+
+  return syncedConvIds.size;
+}
+
 const ENTRY_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function extractSummaryEntryKeyId(entryBytes: Buffer): string | null {

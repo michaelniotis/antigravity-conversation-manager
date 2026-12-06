@@ -1,16 +1,14 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import type { MigrateSourceMode } from '../../shared/types.js';
 import {
-  createSqliteBackup,
   folderUriToPath,
   type GeminiPaths,
   isPathInside,
   pathToFolderUri,
 } from '../paths.js';
-import { patchConversationSummaryProto, patchTrajectoryDbFiles } from '../protoPatch.js';
+import { syncProjectWorkspaceUriInDbs } from '../protoPatch.js';
 import type { PluginStateStore } from '../state.js';
 import type { ProjectsConversationsService } from './projectsConversations.js';
 
@@ -294,83 +292,8 @@ export class ProjectMigratorService {
     fs.writeFileSync(tmpJson, JSON.stringify(rawProj, null, 2), 'utf8');
     fs.renameSync(tmpJson, projectJsonPath);
 
-    // Sync workspace_uris, raw_summary protobuf & trajectory_metadata_blob (with .bak first)
-    const syncedConvIds = new Set<string>();
-    const newWorkspaceUris = JSON.stringify([newFolderUri]);
-    for (const dbPath of [this.paths.summariesDb, this.paths.cliSummariesDb]) {
-      if (!fs.existsSync(dbPath)) continue;
-      try {
-        const ro = new DatabaseSync(dbPath, { readOnly: true });
-        let matchingRows: Array<{ conversation_id: string; raw_summary?: Uint8Array | null }> = [];
-        try {
-          matchingRows = ro
-            .prepare(
-              'SELECT conversation_id, raw_summary FROM conversation_summaries WHERE project_id = ?',
-            )
-            .all(params.projectId) as Array<{
-            conversation_id: string;
-            raw_summary?: Uint8Array | null;
-          }>;
-        } catch {
-          matchingRows = ro
-            .prepare('SELECT conversation_id FROM conversation_summaries WHERE project_id = ?')
-            .all(params.projectId) as Array<{ conversation_id: string }>;
-        } finally {
-          ro.close();
-        }
-        if (matchingRows.length === 0) continue;
-        for (const mr of matchingRows) syncedConvIds.add(mr.conversation_id);
-
-        createSqliteBackup(dbPath);
-        const rw = new DatabaseSync(dbPath);
-        try {
-          rw.exec('PRAGMA busy_timeout = 3000;');
-          rw.exec('BEGIN;');
-          rw.prepare('UPDATE conversation_summaries SET workspace_uris = ? WHERE project_id = ?').run(
-            newWorkspaceUris,
-            params.projectId,
-          );
-          if (matchingRows.some((mr) => mr.raw_summary && mr.raw_summary.length > 0)) {
-            const stmtRaw = rw.prepare(
-              'UPDATE conversation_summaries SET raw_summary = ? WHERE conversation_id = ?',
-            );
-            for (const mr of matchingRows) {
-              if (!mr.raw_summary || mr.raw_summary.length === 0) continue;
-              try {
-                const patched = patchConversationSummaryProto(mr.raw_summary, {
-                  workspaceUri: newFolderUri,
-                });
-                stmtRaw.run(patched, mr.conversation_id);
-              } catch {
-                // ignore non-protobuf row
-              }
-            }
-          }
-          rw.exec('COMMIT;');
-          try {
-            rw.exec('PRAGMA wal_checkpoint(TRUNCATE);');
-          } catch {
-            // ignore
-          }
-        } catch (err) {
-          try {
-            rw.exec('ROLLBACK;');
-          } catch {
-            // ignore
-          }
-          throw err;
-        } finally {
-          rw.close();
-        }
-      } catch {
-        // Non-fatal if DB locked
-      }
-    }
-    if (syncedConvIds.size > 0) {
-      patchTrajectoryDbFiles(this.paths, Array.from(syncedConvIds), {
-        workspaceUri: newFolderUri,
-      });
-    }
+    // Sync workspace_uris, raw_summary protobuf & trajectory_metadata_blob (with rotated .bak first)
+    syncProjectWorkspaceUriInDbs(this.paths, params.projectId, newFolderUri);
 
     // Update workspace bookmarks
     const config = this.state.getConfig();

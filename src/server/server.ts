@@ -642,14 +642,14 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
     server,
     'rename_update_project',
     {
-      title: 'Rename or Edit Project (with Path-Change Migration)',
+      title: 'Rename or Edit Project (with Folder Rename & Migration)',
       description:
-        'Rename a project in ~/.gemini/config/projects/ and optionally migrate its workspace folder intact or rebind its path when the folder path changes.',
+        'Rename a project in ~/.gemini/config/projects/ and optionally rename or migrate its workspace folder on disk (syncing SQLite & protobuf blobs).',
       inputSchema: {
         projectId: z.string(),
         name: z.string().optional(),
         targetFolderPath: z.string().optional(),
-        pathChangeMode: z.enum(['migrate', 'rebind_only']).optional(),
+        pathChangeMode: z.enum(['rename', 'migrate', 'rebind_only']).optional(),
         sourceMode: z.enum(['keep_source', 'delete_source', 'leave_junction']).optional(),
       },
       _meta: {
@@ -667,9 +667,61 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
       const targetPath = args.targetFolderPath?.trim()
         ? path.resolve(args.targetFolderPath.trim())
         : '';
-      const pathChanged = Boolean(targetPath && targetPath.toLowerCase() !== currentPath.toLowerCase());
+      const exactPathChanged = Boolean(targetPath && targetPath !== currentPath);
+      const caseInsensitiveChanged = Boolean(
+        targetPath && targetPath.toLowerCase() !== currentPath.toLowerCase(),
+      );
+      const requestedMode = args.pathChangeMode ?? 'rename';
 
-      if (pathChanged && (args.pathChangeMode ?? 'migrate') === 'migrate') {
+      if (exactPathChanged && requestedMode === 'rename') {
+        try {
+          const updated = projectsService.renameOrUpdateProject({
+            projectId: args.projectId,
+            name: args.name,
+            folderPath: targetPath,
+            renameFolderOnDisk: true,
+          });
+          return {
+            content: [
+              {
+                type: 'text',
+                text: `Renamed project "${updated.name}" and workspace folder to ${updated.workspacePaths[0] || updated.id}.`,
+              },
+            ],
+            structuredContent: {
+              initialTab: 'projects',
+              selectedProjectId: args.projectId,
+              updatedProject: updated,
+            },
+          };
+        } catch (err) {
+          if (!(err instanceof Error) || !err.message.startsWith('CROSS_VOLUME_RENAME:')) {
+            throw err;
+          }
+          // Fall back cleanly to verified cross-drive migration + source delete
+          const migResult = await migratorService.migrateProjectFolder({
+            projectId: args.projectId,
+            targetFolderPath: targetPath,
+            sourceMode: 'delete_source',
+            newName: args.name,
+          });
+          return {
+            content: [
+              {
+                type: 'text',
+                text: `Renamed "${migResult.projectName}" across volumes (${migResult.filesCopied} files) to ${migResult.targetPath}.${migResult.cleanupWarning ? ` Warning: ${migResult.cleanupWarning}` : ''}`,
+              },
+            ],
+            structuredContent: {
+              initialTab: 'projects',
+              selectedProjectId: args.projectId,
+              migrationResult: migResult,
+            },
+          };
+        }
+      }
+
+      if (caseInsensitiveChanged && requestedMode === 'migrate') {
         const migResult = await migratorService.migrateProjectFolder({
           projectId: args.projectId,
           targetFolderPath: targetPath,
@@ -694,8 +746,8 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
       const updated = projectsService.renameOrUpdateProject({
         projectId: args.projectId,
         name: args.name,
-        folderPath: pathChanged ? targetPath : undefined,
-        rebindPathOnly: pathChanged && args.pathChangeMode === 'rebind_only',
+        folderPath: exactPathChanged ? targetPath : undefined,
+        rebindPathOnly: exactPathChanged && requestedMode === 'rebind_only',
       });
       return {
         content: [

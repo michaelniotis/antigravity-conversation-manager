@@ -17,6 +17,7 @@ import {
   createSqliteBackup,
   folderUriToPath,
   type GeminiPaths,
+  isPathInside,
   pathToFolderUri,
   safeDirSize,
 } from '../paths.js';
@@ -25,6 +26,7 @@ import {
   patchConversationSummaryProto,
   patchTrajectoryDbFiles,
   pruneSummariesProtoFile,
+  syncProjectWorkspaceUriInDbs,
 } from '../protoPatch.js';
 import type { PluginStateStore } from '../state.js';
 
@@ -1256,6 +1258,7 @@ export class ProjectsConversationsService {
     projectId: string;
     name?: string;
     folderPath?: string;
+    renameFolderOnDisk?: boolean;
     rebindPathOnly?: boolean;
   }): ProjectSummary {
     const projectJsonPath = path.join(this.paths.projectsDir, `${params.projectId}.json`);
@@ -1290,59 +1293,130 @@ export class ProjectsConversationsService {
     let finalFolder = oldPath;
     let finalUri = oldUri;
 
-    if (params.rebindPathOnly && params.folderPath?.trim()) {
-      const candidate = path.resolve(params.folderPath.trim());
+    const rawCandidate = params.folderPath?.trim();
+    const wantsPathChange = Boolean(
+      rawCandidate && (params.renameFolderOnDisk || params.rebindPathOnly),
+    );
+
+    if (wantsPathChange && rawCandidate) {
+      const candidate = path.resolve(rawCandidate);
       if (this.isProtectedRootPath(candidate)) {
         throw new Error(`Refusing to bind project to protected root folder: ${candidate}`);
       }
-      if (!fs.existsSync(candidate) || !fs.statSync(candidate).isDirectory()) {
-        throw new Error(`Target folder does not exist or is not a directory: ${candidate}`);
-      }
-      finalFolder = candidate;
-      finalUri = pathToFolderUri(candidate);
-      if (rawProj.projectResources?.resources?.[0]) {
-        rawProj.projectResources.resources[0].folderUri = finalUri;
-      } else {
-        rawProj.projectResources = { resources: [{ folderUri: finalUri }] };
-      }
 
-      // Sync workspace_uris in conversation_summaries.db
-      const newWorkspaceUris = JSON.stringify([finalUri]);
-      for (const dbPath of [this.paths.summariesDb, this.paths.cliSummariesDb]) {
-        if (!fs.existsSync(dbPath)) continue;
-        try {
-          const ro = new DatabaseSync(dbPath, { readOnly: true });
-          const cntRow = ro
-            .prepare('SELECT COUNT(*) as cnt FROM conversation_summaries WHERE project_id = ?')
-            .get(params.projectId) as { cnt?: number } | undefined;
-          ro.close();
-          if (!cntRow?.cnt) continue;
-          const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-          fs.copyFileSync(dbPath, `${dbPath}.bak-${stamp}`);
-          const rw = new DatabaseSync(dbPath);
+      const exactChanged = !oldPath || candidate !== oldPath;
+      const caseOnly = Boolean(oldPath && candidate.toLowerCase() === oldPath.toLowerCase());
+
+      if (params.renameFolderOnDisk && oldPath && exactChanged) {
+        if (!fs.existsSync(oldPath)) {
+          throw new Error(`Source project folder does not exist on disk: ${oldPath}`);
+        }
+        const srcStat = fs.lstatSync(oldPath);
+        if (srcStat.isSymbolicLink() || !srcStat.isDirectory()) {
+          throw new Error(`Source project path is a symlink or non-directory: ${oldPath}`);
+        }
+        if (!caseOnly && (isPathInside(oldPath, candidate) || isPathInside(candidate, oldPath))) {
+          throw new Error('Renamed project folder cannot be nested inside the original folder.');
+        }
+        if (!caseOnly && fs.existsSync(candidate)) {
+          throw new Error(`Target folder already exists on disk: ${candidate}`);
+        }
+
+        // Guard against active running sessions in this project before renaming workspace folder
+        for (const dbPath of [this.paths.summariesDb, this.paths.cliSummariesDb]) {
+          if (!fs.existsSync(dbPath)) continue;
           try {
-            rw.exec('PRAGMA busy_timeout = 3000;');
-            rw.prepare('UPDATE conversation_summaries SET workspace_uris = ? WHERE project_id = ?').run(
-              newWorkspaceUris,
-              params.projectId,
-            );
-          } finally {
-            rw.close();
+            const ro = new DatabaseSync(dbPath, { readOnly: true });
+            const runningRow = ro
+              .prepare(
+                "SELECT COUNT(*) as cnt FROM conversation_summaries WHERE project_id = ? AND status = 'RUN_STATE_RUNNING'",
+              )
+              .get(params.projectId) as { cnt?: number } | undefined;
+            ro.close();
+            if (runningRow && Number(runningRow.cnt || 0) > 0) {
+              throw new Error(
+                `Project "${rawProj.name || params.projectId}" has an active RUN_STATE_RUNNING conversation; stop it before renaming the workspace folder.`,
+              );
+            }
+          } catch (err) {
+            if (err instanceof Error && err.message.includes('RUN_STATE_RUNNING')) {
+              throw err;
+            }
           }
-        } catch {
-          // ignore if DB locked
+        }
+
+        fs.mkdirSync(path.dirname(candidate), { recursive: true });
+        try {
+          if (caseOnly && process.platform === 'win32') {
+            const tmpPath = `${oldPath}.__renametmp_${process.pid}_${Date.now()}`;
+            fs.renameSync(oldPath, tmpPath);
+            fs.renameSync(tmpPath, candidate);
+          } else {
+            fs.renameSync(oldPath, candidate);
+          }
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException)?.code;
+          if (code === 'EXDEV') {
+            throw new Error(`CROSS_VOLUME_RENAME: Cross-drive move required from ${oldPath} to ${candidate}.`);
+          }
+          if (code === 'EBUSY' || code === 'EPERM' || code === 'EACCES') {
+            throw new Error(
+              `Folder is locked/open in another process (${code}). Close any workspace window or terminal using "${oldPath}" and retry, or uncheck folder rename to change only the display name.`,
+            );
+          }
+          throw err;
+        }
+      } else if (params.rebindPathOnly) {
+        if (!fs.existsSync(candidate) || !fs.statSync(candidate).isDirectory()) {
+          throw new Error(`Target folder does not exist or is not a directory: ${candidate}`);
         }
       }
 
-      if (this.state) {
-        const cfg = this.state.getConfig();
-        const updatedBookmarks = cfg.workspaceBookmarks.map((b) =>
-          oldPath && path.resolve(b).toLowerCase() === oldPath.toLowerCase() ? finalFolder : b,
-        );
-        if (!updatedBookmarks.some((b) => path.resolve(b).toLowerCase() === finalFolder.toLowerCase())) {
-          updatedBookmarks.push(finalFolder);
+      if (exactChanged) {
+        finalFolder = candidate;
+        finalUri = pathToFolderUri(candidate);
+        if (rawProj.projectResources?.resources?.[0]) {
+          rawProj.projectResources.resources[0].folderUri = finalUri;
+        } else {
+          rawProj.projectResources = { resources: [{ folderUri: finalUri }] };
         }
-        this.state.saveConfig({ workspaceBookmarks: updatedBookmarks });
+
+        // Sync workspace_uris, binary raw_summary protobuf, and per-conversation trajectory DBs
+        syncProjectWorkspaceUriInDbs(this.paths, params.projectId, finalUri);
+
+        if (this.state) {
+          const cfg = this.state.getConfig();
+          const updatedBookmarks = cfg.workspaceBookmarks.map((b) =>
+            oldPath && path.resolve(b).toLowerCase() === oldPath.toLowerCase() ? finalFolder : b,
+          );
+          if (
+            !updatedBookmarks.some((b) => path.resolve(b).toLowerCase() === finalFolder.toLowerCase())
+          ) {
+            updatedBookmarks.push(finalFolder);
+          }
+          this.state.saveConfig({ workspaceBookmarks: updatedBookmarks });
+
+          if (oldPath) {
+            for (const link of this.state.getLinksIndex()) {
+              if (link.scope !== 'workspace') continue;
+              if (
+                path.resolve(link.scopePath).toLowerCase() === oldPath.toLowerCase() ||
+                isPathInside(oldPath, link.linkPath)
+              ) {
+                const relLink = path.relative(oldPath, link.linkPath);
+                const nextLinkPath = path.join(finalFolder, relLink);
+                const relScope = path.relative(oldPath, link.scopePath);
+                const nextScopePath = relScope ? path.join(finalFolder, relScope) : finalFolder;
+                this.state.removeLinkRecord(link.linkPath);
+                this.state.upsertLinkRecord({
+                  ...link,
+                  scopePath: nextScopePath,
+                  linkPath: nextLinkPath,
+                });
+              }
+            }
+          }
+        }
       }
     }
 

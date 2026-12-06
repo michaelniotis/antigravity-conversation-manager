@@ -655,7 +655,7 @@ export const App: React.FC = () => {
                   kind: warn ? 'warning' : 'success',
                   text: warn
                     ? `Updated "${params.name || params.projectId}" & migrated folder. Note: ${warn}`
-                    : `Updated project "${params.name || params.projectId}"${params.targetFolderPath ? ` → ${params.targetFolderPath}` : ''}.`,
+                    : `Renamed project "${params.name || params.projectId}"${params.targetFolderPath ? ` → ${params.targetFolderPath}` : ''}.`,
                 });
               } catch (err) {
                 setToast({ kind: 'danger', text: (err as Error).message });

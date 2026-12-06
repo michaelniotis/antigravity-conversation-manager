@@ -82,7 +82,7 @@ interface ProjectsTabProps {
     projectId: string;
     name?: string;
     targetFolderPath?: string;
-    pathChangeMode?: 'migrate' | 'rebind_only';
+    pathChangeMode?: 'rename' | 'migrate' | 'rebind_only';
     sourceMode?: MigrateSourceMode;
   }) => Promise<void>;
   onDeleteProject: (params: {
@@ -264,9 +264,19 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
     name: string;
     targetFolderPath: string;
     renameFolderWithName: boolean;
-    pathChangeMode: 'migrate' | 'rebind_only';
+    pathChangeMode: 'rename' | 'migrate' | 'rebind_only';
     sourceMode: MigrateSourceMode;
   } | null>(null);
+
+  const openRenameProjectModal = (p: ProjectSummary) =>
+    setEditProjectModal({
+      project: p,
+      name: p.name,
+      targetFolderPath: p.workspacePaths[0] || '',
+      renameFolderWithName: false,
+      pathChangeMode: 'rename',
+      sourceMode: 'keep_source',
+    });
 
   const [deleteProjectModal, setDeleteProjectModal] = useState<{
     project: ProjectSummary;
@@ -429,11 +439,19 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
               <span className="badge tabular">{conversations.length}</span>
             </button>
             {projects.map((p) => (
-              <button
+              <div
                 key={p.id}
+                role="button"
+                tabIndex={0}
                 className={`list-row ${selectedProjectId === p.id ? 'selected' : ''}`}
                 style={{ width: '100%', textAlign: 'left', cursor: 'pointer', color: 'inherit' }}
                 onClick={() => setSelectedProjectId(p.id)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setSelectedProjectId(p.id);
+                  }
+                }}
               >
                 <div style={{ minWidth: 0, flex: 1 }}>
                   <div className="truncate" style={{ fontWeight: 600 }}>
@@ -443,11 +461,27 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                     {p.workspacePaths[0] || (p.isVirtual ? 'Virtual scope' : p.id)}
                   </div>
                 </div>
-                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2 }}>
-                  <span className="badge tabular">{p.conversationCount}</span>
-                  <span className="stat-label tabular">{formatBytes(p.totalBytes)}</span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  {!p.isVirtual && (
+                    <button
+                      type="button"
+                      className="btn sm"
+                      disabled={busy}
+                      title={`Rename ${p.name}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openRenameProjectModal(p);
+                      }}
+                    >
+                      <Pencil size={11} />
+                    </button>
+                  )}
+                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2 }}>
+                    <span className="badge tabular">{p.conversationCount}</span>
+                    <span className="stat-label tabular">{formatBytes(p.totalBytes)}</span>
+                  </div>
                 </div>
-              </button>
+              </div>
             ))}
           </div>
         </div>
@@ -503,18 +537,9 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                   <button
                     className="btn sm"
                     disabled={busy}
-                    onClick={() =>
-                      setEditProjectModal({
-                        project: selectedProject,
-                        name: selectedProject.name,
-                        targetFolderPath: selectedProject.workspacePaths[0] || '',
-                        renameFolderWithName: false,
-                        pathChangeMode: 'migrate',
-                        sourceMode: 'keep_source',
-                      })
-                    }
+                    onClick={() => openRenameProjectModal(selectedProject)}
                   >
-                    <Pencil size={12} /> Edit / Rename
+                    <Pencil size={12} /> Rename Project
                   </button>
                 )}
                 {!selectedProject.isVirtual && selectedProject.workspacePaths[0] && (
@@ -1169,19 +1194,20 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
         </div>
       )}
 
-      {/* Edit / Rename Project Modal (with Auto-Migrate on Path Change) */}
+      {/* Rename Project Modal (with Fast In-Place Folder Rename & Migration) */}
       {editProjectModal && (() => {
         const curPath = editProjectModal.project.workspacePaths[0] || '';
         const targetTrimmed = editProjectModal.targetFolderPath.trim();
+        const cleanExact = (p: string) => p.trim().replace(/[\\/]+$/, '');
         const pathChanged =
-          Boolean(targetTrimmed) && normalizePathCmp(targetTrimmed) !== normalizePathCmp(curPath);
+          Boolean(targetTrimmed) && cleanExact(targetTrimmed) !== cleanExact(curPath);
         const parentBase = curPath ? getParentDir(curPath) : projectsRoot;
 
         return (
           <div className="modal-backdrop" onClick={() => setEditProjectModal(null)}>
             <div className="modal-box" onClick={(e) => e.stopPropagation()}>
               <div className="card-header">
-                <span>Edit / Rename Project</span>
+                <span>Rename Project</span>
                 <button className="btn sm" onClick={() => setEditProjectModal(null)}>
                   Cancel
                 </button>
@@ -1211,6 +1237,7 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                       setEditProjectModal({
                         ...editProjectModal,
                         renameFolderWithName: checked,
+                        pathChangeMode: checked ? 'rename' : editProjectModal.pathChangeMode,
                         targetFolderPath: checked
                           ? joinChildPath(parentBase, editProjectModal.name)
                           : curPath,
@@ -1220,7 +1247,7 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                   Also rename folder on disk to match new project name
                 </label>
               )}
-              <label className="stat-label">Workspace Folder Path</label>
+              <label className="stat-label">Workspace Folder Path (editable)</label>
               <input
                 className="input mono"
                 value={editProjectModal.targetFolderPath}
@@ -1235,7 +1262,7 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
 
               {pathChanged && (
                 <div className="card" style={{ padding: 10 }}>
-                  <div className="badge info">Path Changed — Migration Options</div>
+                  <div className="badge info">Folder Path Changed — Action Mode</div>
                   <label className="stat-label">Action for changed path</label>
                   <select
                     className="select"
@@ -1243,15 +1270,18 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                     onChange={(e) =>
                       setEditProjectModal({
                         ...editProjectModal,
-                        pathChangeMode: e.target.value as 'migrate' | 'rebind_only',
+                        pathChangeMode: e.target.value as 'rename' | 'migrate' | 'rebind_only',
                       })
                     }
                   >
+                    <option value="rename">
+                      Rename / move folder in-place (fast OS rename + sync DB &amp; protobuf)
+                    </option>
                     <option value="migrate">
-                      Migrate folder contents intact to new path (copy + verify + sync DB)
+                      Copy &amp; verify contents to new path (supports keeping old folder / junction)
                     </option>
                     <option value="rebind_only">
-                      Rebind path only (folder already moved on disk)
+                      Rebind path only (folder already renamed manually on disk)
                     </option>
                   </select>
                   {editProjectModal.pathChangeMode === 'migrate' && (
@@ -1303,9 +1333,11 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                   }}
                 >
                   {pathChanged
-                    ? editProjectModal.pathChangeMode === 'migrate'
-                      ? 'Save & Migrate Folder'
-                      : 'Save & Rebind Path'
+                    ? editProjectModal.pathChangeMode === 'rename'
+                      ? 'Save & Rename Folder'
+                      : editProjectModal.pathChangeMode === 'migrate'
+                        ? 'Save & Migrate Folder'
+                        : 'Save & Rebind Path'
                     : 'Save Project Name'}
                 </button>
               </div>

@@ -1217,3 +1217,138 @@ describe('Embedded XM chiptune module parser', () => {
     expect(player.getPositionInfo().order).toBe(0);
   });
 });
+
+describe('In-place project and folder rename', () => {
+  it('renames project name + disk folder in-place and syncs SQLite, raw_summary, trajectory DB, bookmarks, and Vault links', () => {
+    const env = createFixtureEnv();
+    const svc = new ProjectsConversationsService(env.paths, env.state);
+    const projectsRoot = path.join(env.root, 'Projects');
+    const oldDir = path.join(projectsRoot, 'old-name');
+    fs.mkdirSync(path.join(oldDir, '.agents', 'skills'), { recursive: true });
+    fs.writeFileSync(path.join(oldDir, 'README.md'), '# Old Project\n', 'utf8');
+
+    const proj = svc.createProject({ name: 'Old Name', folderPath: oldDir });
+    const oldUri = pathToFolderUri(oldDir);
+
+    // Register a workspace skill junction record + mock raw_summary + trajectory DB row bound to proj.id
+    env.state.upsertLinkRecord({
+      name: 'my-skill',
+      scope: 'workspace',
+      scopePath: oldDir,
+      linkPath: path.join(oldDir, '.agents', 'skills', 'my-skill'),
+      vaultSkillPath: path.join(env.vaultRoot, 'skills', 'my-skill'),
+      createdAt: '2026-12-01T00:00:00Z',
+    });
+
+    const encVarint = (n: number): Buffer => {
+      const out: number[] = [];
+      let v = n;
+      while (v >= 0x80) {
+        out.push((v & 0x7f) | 0x80);
+        v >>>= 7;
+      }
+      out.push(v);
+      return Buffer.from(out);
+    };
+    const strField = (field: number, val: string): Buffer => {
+      const p = Buffer.from(val, 'utf8');
+      return Buffer.concat([encVarint((field << 3) | 2), encVarint(p.length), p]);
+    };
+    const subField = (field: number, inner: Buffer): Buffer =>
+      Buffer.concat([encVarint((field << 3) | 2), encVarint(inner.length), inner]);
+
+    const f9 = subField(9, strField(1, oldUri));
+    const trajInner = Buffer.concat([
+      subField(1, strField(1, oldUri)),
+      strField(6, env.convId),
+      strField(7, oldUri),
+      strField(18, proj.id),
+    ]);
+    const f17 = subField(17, trajInner);
+    const rawSummaryBlob = Buffer.concat([strField(1, 'Renamed Conv'), f9, f17]);
+
+    const rw = new DatabaseSync(env.paths.summariesDb);
+    rw.exec('ALTER TABLE conversation_summaries ADD COLUMN raw_summary BLOB');
+    rw.prepare(
+      'UPDATE conversation_summaries SET project_id = ?, workspace_uris = ?, raw_summary = ? WHERE conversation_id = ?',
+    ).run(proj.id, JSON.stringify([oldUri]), rawSummaryBlob, env.convId);
+    rw.close();
+
+    fs.mkdirSync(env.paths.conversationsDir, { recursive: true });
+    const trajDb = new DatabaseSync(path.join(env.paths.conversationsDir, `${env.convId}.db`));
+    trajDb.exec('CREATE TABLE trajectory_metadata_blob (id text PRIMARY KEY, data BLOB)');
+    trajDb.prepare('INSERT INTO trajectory_metadata_blob VALUES (?, ?)').run('meta-1', trajInner);
+    trajDb.close();
+
+    // Perform instant in-place folder + project rename
+    const newDir = path.join(projectsRoot, 'New Shiny Name');
+    const updated = svc.renameOrUpdateProject({
+      projectId: proj.id,
+      name: 'New Shiny Name',
+      folderPath: newDir,
+      renameFolderOnDisk: true,
+    });
+
+    expect(updated.name).toBe('New Shiny Name');
+    expect(updated.workspacePaths).toEqual([newDir]);
+    expect(fs.existsSync(oldDir)).toBe(false);
+    expect(fs.existsSync(path.join(newDir, 'README.md'))).toBe(true);
+
+    // Verify JSON, SQLite, raw_summary protobuf, trajectory DB, bookmarks, and Vault links
+    const jsonRec = JSON.parse(
+      fs.readFileSync(path.join(env.paths.projectsDir, `${proj.id}.json`), 'utf8'),
+    );
+    const newUri = pathToFolderUri(newDir);
+    expect(jsonRec.name).toBe('New Shiny Name');
+    expect(jsonRec.projectResources.resources[0].folderUri).toBe(newUri);
+
+    const ro = new DatabaseSync(env.paths.summariesDb, { readOnly: true });
+    const row = ro
+      .prepare('SELECT workspace_uris, raw_summary FROM conversation_summaries WHERE conversation_id = ?')
+      .get(env.convId) as { workspace_uris: string; raw_summary: Uint8Array };
+    ro.close();
+    expect(row.workspace_uris).toBe(JSON.stringify([newUri]));
+    expect(Buffer.from(row.raw_summary).toString('utf8')).toContain(newUri);
+    expect(Buffer.from(row.raw_summary).toString('utf8')).not.toContain(oldUri);
+
+    const tro = new DatabaseSync(path.join(env.paths.conversationsDir, `${env.convId}.db`), {
+      readOnly: true,
+    });
+    const trow = tro.prepare('SELECT data FROM trajectory_metadata_blob WHERE id = ?').get('meta-1') as {
+      data: Uint8Array;
+    };
+    tro.close();
+    expect(Buffer.from(trow.data).toString('utf8')).toContain(newUri);
+    expect(Buffer.from(trow.data).toString('utf8')).not.toContain(oldUri);
+
+    const cfg = env.state.getConfig();
+    expect(cfg.workspaceBookmarks).toContain(newDir);
+    expect(cfg.workspaceBookmarks).not.toContain(oldDir);
+
+    const links = env.state.getLinksIndex();
+    expect(links.some((l) => l.scopePath === newDir && l.linkPath.startsWith(newDir))).toBe(true);
+
+    // Windows case-only folder rename test + destination conflict guard
+    if (process.platform === 'win32') {
+      const caseDir = path.join(projectsRoot, 'new shiny name');
+      const caseRenamed = svc.renameOrUpdateProject({
+        projectId: proj.id,
+        name: 'new shiny name',
+        folderPath: caseDir,
+        renameFolderOnDisk: true,
+      });
+      expect(caseRenamed.workspacePaths[0]).toBe(caseDir);
+      expect(fs.existsSync(path.join(caseDir, 'README.md'))).toBe(true);
+    }
+
+    const collisionDir = path.join(projectsRoot, 'AlreadyExists');
+    fs.mkdirSync(collisionDir, { recursive: true });
+    expect(() =>
+      svc.renameOrUpdateProject({
+        projectId: proj.id,
+        folderPath: collisionDir,
+        renameFolderOnDisk: true,
+      }),
+    ).toThrow(/already exists/i);
+  });
+});
