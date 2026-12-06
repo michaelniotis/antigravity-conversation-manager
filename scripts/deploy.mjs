@@ -62,11 +62,21 @@ console.log(
 
 if (makePackage) {
   const pkgPath = path.join(repoRoot, 'dist', 'conversation-manager-bundle.zip');
-  const tarExe =
-    process.platform === 'win32'
-      ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe')
-      : 'tar';
-  execFileSync(tarExe, ['-a', '-cf', pkgPath, '-C', pluginTarget, '.']);
+  if (fs.existsSync(pkgPath)) {
+    fs.unlinkSync(pkgPath);
+  }
+  if (process.platform === 'win32') {
+    // .NET ZipFile writes clean root entries (no './' prefix) so Windows File Explorer shows all files
+    const srcEsc = pluginTarget.replace(/'/g, "''");
+    const dstEsc = pkgPath.replace(/'/g, "''");
+    const psScript = `Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::CreateFromDirectory('${srcEsc}', '${dstEsc}', [System.IO.Compression.CompressionLevel]::Optimal, $false)`;
+    execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], {
+      windowsHide: true,
+    });
+  } else {
+    const topEntries = fs.readdirSync(pluginTarget);
+    execFileSync('zip', ['-r', pkgPath, ...topEntries], { cwd: pluginTarget });
+  }
   const pkgSize = fs.statSync(pkgPath).size;
   console.log(`Packaged portable bundle (${(pkgSize / 1024).toFixed(1)} KB) -> ${pkgPath}`);
 }

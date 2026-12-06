@@ -1,10 +1,12 @@
+<img src="plugin/assets/logo.svg" width="72" align="right" alt="Antigravity Conversation Manager Logo" />
+
 # Antigravity Conversation Manager
 
-An MCP App plugin for **Google Antigravity** to inspect, organize, migrate, back up, and clean Antigravity projects, conversations, transcripts, skill junctions, and heavy workspace artifacts — with a rich visual UI inside Antigravity and structured tools for the agent.
+An MCP App plugin for **Google Antigravity** to inspect, organize, migrate, back up, and clean Antigravity projects, conversations, transcripts, skill junctions, and heavy workspace artifacts — with an interactive webview UI inside Antigravity and structured tools for the agent.
 
 > **Repository:** <https://github.com/michaelniotis/antigravity-conversation-manager>  
-> **Author:** [Michael Niotis](https://github.com/michaelniotis)  
-> **License:** [GNU GPLv3](LICENSE)
+> **Latest Release:** [`v1.0.0`](https://github.com/michaelniotis/antigravity-conversation-manager/releases/tag/v1.0.0) &bull; [**Download `conversation-manager-bundle.zip`**](https://github.com/michaelniotis/antigravity-conversation-manager/releases/download/v1.0.0/conversation-manager-bundle.zip)  
+> **Author:** [Michael Niotis](https://github.com/michaelniotis) &bull; **License:** [GNU GPLv3](LICENSE)
 
 ---
 <img width="1514" height="893" alt="image" src="https://github.com/user-attachments/assets/cd9aa27d-d76e-4467-9d1a-391418f25e14" />
@@ -32,12 +34,36 @@ An MCP App plugin for **Google Antigravity** to inspect, organize, migrate, back
 
 ---
 
+## Interface Modes & Built-In XM Chiptune Player
+
+- **Commodore Amiga Edition (Default)** & **Original View**
+  - Launches in a **Commodore Amiga Edition** demo-menu layout featuring a cyan-beveled navigation rail, procedural cobalt starfield hero with wavy sinusoidal scroller & 3D spinning warrior medallion, and optional CRT scanlines (`C`).
+  - Switch instantly back and forth between **Commodore Amiga Edition** and clean **Original View** anytime via the left rail (**View: Original**), the header button, the **Config** tab, or hotkey `V` (persisted in `localStorage`).
+- **Built-In Cassette Deck & XM Music Player (`imploder.xm`)**
+  - Embedded zero-dependency FastTracker II Web Audio engine (`src/app/audio/xmParser.ts`, `xmPlayer.ts`) with an animated SVG **Cassette Tape Deck** (`IMPLODER.XM C-60`) and 10-channel copper VU meter.
+  - Supports **Play/Pause** (`M`), **Rewind `<< REW` / Fast Forward `FF >>`** (`[` / `]` or hold-to-scrub across patterns `01..64`), **3-State Repeat (`SONG` / `PAT` / `OFF`)** (`R`), and persistent Volume control.
+
+### Keyboard Shortcuts (Amiga Mode)
+
+| Key | Action |
+| :--- | :--- |
+| `↑` / `↓` | Navigate main views |
+| `G` | Open **Clean Garbage** modal |
+| `C` | Toggle CRT scanline overlay |
+| `M` | Play / Pause `imploder.xm` |
+| `[` / `]` | Rewind / Fast Forward pattern order |
+| `R` | Cycle Repeat (`SONG` / `PAT` / `OFF`) |
+| `V` | Switch between **Commodore Amiga Edition** and **Original View** |
+| `F5` | Sync / refresh storage & projects |
+
+---
+
 ## Installation
 
 ### Option A: Quick Install from GitHub Release (No Build Required)
 
 1. Verify **Node.js `22.5+`** is installed on your machine and available on `PATH` (required for built-in `node:sqlite`).
-2. Download **`conversation-manager-bundle.zip`** from the [v1.0.0 Release](https://github.com/michaelniotis/antigravity-conversation-manager/releases/tag/v1.0.0).
+2. Download **`conversation-manager-bundle.zip`** directly from the [Latest Release (`v1.0.0`)](https://github.com/michaelniotis/antigravity-conversation-manager/releases/download/v1.0.0/conversation-manager-bundle.zip) (or the [v1.0.0 Release page](https://github.com/michaelniotis/antigravity-conversation-manager/releases/tag/v1.0.0)).
    - The portable zip contains just **4 self-contained files** (`plugin.json`, `mcp_config.json`, `server.mjs` with all dependencies & gzipped UI embedded, and `assets/logo.svg`). No `npm install` or `node_modules` is required.
 3. Extract directly into your Antigravity global plugins directory (`plugin.json` must sit directly inside `conversation-manager/`, not nested in an extra folder):
 
@@ -125,6 +151,9 @@ antigravity-conversation-manager/
 │   │   ├── lsClient.ts         # Optional Antigravity Language Server Connect RPC client
 │   │   └── services/           # Projects/conversations, Vault junctions, artifacts, migrator, backups
 │   └── app/                    # React 19 + TypeScript single-file webview frontend
+│       ├── assets/             # Offline warrior medallion & embedded imploder.xm track
+│       ├── audio/              # Pure-TS XM parser (xmParser.ts) & Web Audio engine (xmPlayer.ts)
+│       └── components/         # Amiga launcher rail, hero canvas, cassette deck, and tab views
 ├── scripts/
 │   ├── build-server.mjs        # Bundles server + embeds gzipped dist/index.html into dist/server.mjs
 │   └── deploy.mjs              # Deploys flat 4-file plugin & optionally zips dist/conversation-manager-bundle.zip
