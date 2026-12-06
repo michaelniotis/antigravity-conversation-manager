@@ -1,0 +1,1598 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import type {
+  CleanGarbageResult,
+  ConversationEntry,
+  GarbageReport,
+  MoveConversationMode,
+  ProjectSummary,
+  TranscriptPreviewResult,
+  TranscriptStep,
+  UnregisteredProjectFolder,
+} from '../../shared/types.js';
+import {
+  createSqliteBackup,
+  folderUriToPath,
+  type GeminiPaths,
+  pathToFolderUri,
+  safeDirSize,
+} from '../paths.js';
+import {
+  countProtoCacheHits,
+  patchConversationSummaryProto,
+  patchTrajectoryDbFiles,
+  pruneSummariesProtoFile,
+} from '../protoPatch.js';
+import type { PluginStateStore } from '../state.js';
+
+interface RawProjectFile {
+  id?: string;
+  name?: string;
+  projectResources?: {
+    resources?: Array<{ folderUri?: string }>;
+  };
+}
+
+interface SqliteSummaryRow {
+  conversation_id: string;
+  title: string;
+  preview: string;
+  step_count: number;
+  last_modified_time: string;
+  workspace_uris: string;
+  status: string;
+  source: string;
+  project_id: string;
+  parent_conversation_id: string;
+  group_id: string;
+}
+
+interface LsConversation {
+  id: string;
+  metadata?: {
+    createTime?: string;
+    projectId?: string;
+    parentConversationId?: string;
+    rootConversationId?: string;
+    tags?: string[];
+  };
+  annotations?: {
+    title?: string;
+    tags?: string[];
+    archived?: boolean;
+    pinned?: boolean;
+    starred?: boolean;
+    conversationGroupId?: string;
+  };
+  state?: {
+    summary?: string;
+    runState?: string;
+    updateTime?: string;
+  };
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export class ProjectsConversationsService {
+  private lsOverrideAddress: string | null = null;
+  private lsOverrideToken: string | null = null;
+
+  constructor(
+    private readonly paths: GeminiPaths,
+    private readonly state?: PluginStateStore,
+  ) {}
+
+  setLsRuntimeOverride(params: { address?: string; token?: string }): {
+    connected: boolean;
+    address: string | null;
+    message: string;
+  } {
+    this.lsOverrideAddress = params.address?.trim() || null;
+    this.lsOverrideToken = params.token?.trim() || null;
+    return this.getLsConnectionInfo();
+  }
+
+  private getLsCredentials(): { address: string | null; token: string | null } {
+    const address = this.lsOverrideAddress || process.env.ANTIGRAVITY_LS_ADDRESS?.trim() || null;
+    const token = this.lsOverrideToken || process.env.ANTIGRAVITY_CSRF_TOKEN?.trim() || null;
+    return { address, token };
+  }
+
+  private copyDirRecursiveNonSystem(srcDir: string, destDir: string): number {
+    if (!fs.existsSync(srcDir)) return 0;
+    let count = 0;
+    fs.mkdirSync(destDir, { recursive: true });
+    for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+      if (entry.name === '.system_generated' || entry.name === '.vault-archived.json') continue;
+      const srcChild = path.join(srcDir, entry.name);
+      const destChild = path.join(destDir, entry.name);
+      let st: fs.Stats;
+      try {
+        st = fs.lstatSync(srcChild);
+      } catch {
+        continue;
+      }
+      if (st.isSymbolicLink()) continue;
+      if (st.isDirectory()) {
+        count += this.copyDirRecursiveNonSystem(srcChild, destChild);
+      } else if (st.isFile()) {
+        fs.copyFileSync(srcChild, destChild);
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  private resolveEffectiveProjectId(
+    conversationId: string,
+    liveProjectId: string | undefined,
+    rowProjectId: string | undefined,
+    fallback: string,
+  ): string {
+    const rebound = this.state?.getReboundProject(conversationId);
+    if (rebound) return rebound;
+    if (
+      rowProjectId &&
+      rowProjectId !== 'outside-of-project' &&
+      (!liveProjectId || liveProjectId === 'outside-of-project')
+    ) {
+      return rowProjectId;
+    }
+    return liveProjectId || rowProjectId || fallback;
+  }
+
+  getLsConnectionInfo(): { connected: boolean; address: string | null; message: string } {
+    const { address, token } = this.getLsCredentials();
+    if (address && token) {
+      return {
+        connected: true,
+        address,
+        message: `Live Language Server connected (${address})`,
+      };
+    }
+    return {
+      connected: false,
+      address,
+      message:
+        'Local SQLite & Filesystem Mode Active — full read, backup, migration, vault, and local cleanup ready.',
+    };
+  }
+
+  private async callConversationService<T>(method: string, body: Record<string, unknown>): Promise<T> {
+    const { address, token } = this.getLsCredentials();
+    if (!address || !token) {
+      throw new Error(
+        'Live Language Server connection is not active. Use local mode, Side Panel chat agent actions, or configure a session LS override in Config.',
+      );
+    }
+
+    const url = `http://${address}/product.v1.ConversationService/${method}`;
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Connect-Protocol-Version': '1',
+        'x-antigravity-csrf-token': token,
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(4000),
+    });
+
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      throw new Error(`ConversationService.${method} failed (${res.status}): ${text || res.statusText}`);
+    }
+    return (await res.json()) as T;
+  }
+
+  readProjects(): Map<string, ProjectSummary> {
+    const map = new Map<string, ProjectSummary>();
+    if (fs.existsSync(this.paths.projectsDir)) {
+      for (const entry of fs.readdirSync(this.paths.projectsDir, { withFileTypes: true })) {
+        if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+        try {
+          const raw = JSON.parse(
+            fs.readFileSync(path.join(this.paths.projectsDir, entry.name), 'utf8'),
+          ) as RawProjectFile;
+          const id = raw.id || entry.name.replace(/\.json$/i, '');
+          const folderUris = (raw.projectResources?.resources ?? [])
+            .map((r) => r.folderUri || '')
+            .filter(Boolean);
+          const workspacePaths = folderUris.map(folderUriToPath).filter(Boolean);
+          map.set(id, {
+            id,
+            name: raw.name || id,
+            workspacePaths,
+            folderUris,
+            conversationCount: 0,
+            totalBytes: 0,
+            isVirtual: workspacePaths.length === 0,
+          });
+        } catch {
+          // Skip malformed project JSON
+        }
+      }
+    }
+
+    if (!map.has('outside-of-project')) {
+      map.set('outside-of-project', {
+        id: 'outside-of-project',
+        name: 'Outside of Project',
+        workspacePaths: [],
+        folderUris: [],
+        conversationCount: 0,
+        totalBytes: 0,
+        isVirtual: true,
+      });
+    }
+    if (!map.has('default-cli-project')) {
+      map.set('default-cli-project', {
+        id: 'default-cli-project',
+        name: 'CLI Project',
+        workspacePaths: [],
+        folderUris: [],
+        conversationCount: 0,
+        totalBytes: 0,
+        isVirtual: true,
+      });
+    }
+    return map;
+  }
+
+  private readSqliteSummaries(dbPath: string): SqliteSummaryRow[] {
+    if (!fs.existsSync(dbPath)) return [];
+    let db: DatabaseSync | null = null;
+    try {
+      db = new DatabaseSync(dbPath, { readOnly: true });
+      const stmt = db.prepare(`
+        SELECT conversation_id, title, preview, step_count, last_modified_time,
+               workspace_uris, status, source, project_id, parent_conversation_id, group_id
+        FROM conversation_summaries
+      `);
+      return stmt.all() as unknown as SqliteSummaryRow[];
+    } catch {
+      return [];
+    } finally {
+      try {
+        db?.close();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  private async fetchLiveConversations(): Promise<Map<string, LsConversation>> {
+    const map = new Map<string, LsConversation>();
+    if (!this.getLsConnectionInfo().connected) return map;
+    try {
+      let pageToken: string | undefined;
+      for (let page = 0; page < 10; page += 1) {
+        const resp = await this.callConversationService<{
+          conversations?: LsConversation[];
+          nextPageToken?: string;
+        }>('ListConversations', {
+          pageSize: 100,
+          includeArchived: true,
+          ...(pageToken ? { pageToken } : {}),
+        });
+        for (const c of resp.conversations ?? []) {
+          map.set(c.id, c);
+        }
+        if (!resp.nextPageToken) break;
+        pageToken = resp.nextPageToken;
+      }
+    } catch {
+      // Fallback gracefully to offline SQLite + filesystem
+    }
+    return map;
+  }
+
+  private parseWorkspaceUriList(raw: string): string | null {
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0 && typeof parsed[0] === 'string') {
+        return folderUriToPath(parsed[0]);
+      }
+    } catch {
+      if (raw.startsWith('file://')) return folderUriToPath(raw);
+      if (raw.trim()) return raw.trim();
+    }
+    return null;
+  }
+
+  private countVisibleArtifacts(brainPath: string): number {
+    if (!fs.existsSync(brainPath)) return 0;
+    let count = 0;
+    try {
+      for (const entry of fs.readdirSync(brainPath, { withFileTypes: true })) {
+        if (entry.name === '.system_generated' || entry.name === 'browser_sandbox') continue;
+        if (entry.isFile() && !entry.name.endsWith('.metadata.json')) {
+          count += 1;
+        } else if (entry.isDirectory()) {
+          count += safeDirSize(path.join(brainPath, entry.name)).fileCount;
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return count;
+  }
+
+  async listProjectsAndConversations(filters?: {
+    projectId?: string;
+    source?: 'antigravity' | 'antigravity-cli' | 'orphan';
+    includeArchived?: boolean;
+    query?: string;
+  }): Promise<{ projects: ProjectSummary[]; conversations: ConversationEntry[]; lsConnected: boolean }> {
+    const projectMap = this.readProjects();
+    const liveMap = await this.fetchLiveConversations();
+    const guiRows = this.readSqliteSummaries(this.paths.summariesDb);
+    const cliRows = this.readSqliteSummaries(this.paths.cliSummariesDb);
+
+    const byId = new Map<string, ConversationEntry>();
+
+    const upsertRow = (row: SqliteSummaryRow, origin: 'antigravity' | 'antigravity-cli') => {
+      const id = row.conversation_id;
+      const live = liveMap.get(id);
+      const fallbackProj = origin === 'antigravity-cli' ? 'default-cli-project' : 'outside-of-project';
+      const projectId = this.resolveEffectiveProjectId(
+        id,
+        live?.metadata?.projectId,
+        row.project_id,
+        fallbackProj,
+      );
+      const project = projectMap.get(projectId);
+      const brainBase = origin === 'antigravity-cli' ? this.paths.cliBrainDir : this.paths.brainDir;
+      const convBase = origin === 'antigravity-cli' ? this.paths.cliConversationsDir : this.paths.conversationsDir;
+      const candidateBrain = path.join(brainBase, id);
+      const brainExists = fs.existsSync(candidateBrain);
+      const brainInfo = brainExists ? safeDirSize(candidateBrain) : { bytes: 0, fileCount: 0 };
+      const recInfo =
+        origin === 'antigravity' ? safeDirSize(path.join(this.paths.recordingsDir, id)) : { bytes: 0, fileCount: 0 };
+
+      let dbBytes = 0;
+      for (const ext of ['.db', '.pb']) {
+        const p = path.join(convBase, `${id}${ext}`);
+        if (fs.existsSync(p)) {
+          try {
+            dbBytes += fs.statSync(p).size;
+          } catch {
+            // ignore
+          }
+        }
+      }
+
+      const workspacePath =
+        project?.workspacePaths[0] || this.parseWorkspaceUriList(row.workspace_uris) || null;
+      const title =
+        live?.annotations?.title?.trim() ||
+        row.title?.trim() ||
+        live?.state?.summary?.slice(0, 80) ||
+        row.preview?.slice(0, 80) ||
+        id;
+      const transcriptPath = path.join(candidateBrain, '.system_generated', 'logs', 'transcript.jsonl');
+
+      const isDeletedGhost =
+        Boolean(this.state?.getDeletedConversations().includes(id)) &&
+        !brainExists &&
+        dbBytes === 0 &&
+        recInfo.bytes === 0;
+      const isGuiGhost =
+        origin === 'antigravity' && !brainExists && dbBytes === 0 && recInfo.bytes === 0;
+      const isGhost = isDeletedGhost || isGuiGhost;
+      const isGarbageStub =
+        isGhost && (isDeletedGhost || Boolean(row.parent_conversation_id?.trim()));
+
+      const entry: ConversationEntry = {
+        id,
+        source: origin,
+        projectId,
+        projectName: project?.name || projectId,
+        workspacePath,
+        title,
+        preview: live?.state?.summary || row.preview || '',
+        tags: live?.annotations?.tags ?? live?.metadata?.tags ?? [],
+        archived: Boolean(live?.annotations?.archived),
+        pinned: Boolean(live?.annotations?.pinned),
+        starred: Boolean(live?.annotations?.starred),
+        runState: live?.state?.runState || row.status || 'RUN_STATE_IDLE',
+        stepCount: Number(row.step_count || 0),
+        createdAt: live?.metadata?.createTime || null,
+        updatedAt: live?.state?.updateTime || row.last_modified_time || null,
+        brainPath: brainExists ? candidateBrain : null,
+        brainBytes: brainInfo.bytes,
+        recordingBytes: recInfo.bytes,
+        dbBytes,
+        totalBytes: brainInfo.bytes + recInfo.bytes + dbBytes,
+        hasTranscript: fs.existsSync(transcriptPath),
+        artifactCount: brainExists ? this.countVisibleArtifacts(candidateBrain) : 0,
+        isGhost,
+        isGarbageStub,
+      };
+      byId.set(`${origin}:${id}`, entry);
+    };
+
+    for (const row of guiRows) upsertRow(row, 'antigravity');
+    for (const row of cliRows) upsertRow(row, 'antigravity-cli');
+
+    // Add live-only conversations not yet flushed to SQLite
+    for (const [id, live] of liveMap.entries()) {
+      if (byId.has(`antigravity:${id}`) || byId.has(`antigravity-cli:${id}`)) continue;
+      const projectId = this.resolveEffectiveProjectId(
+        id,
+        live.metadata?.projectId,
+        undefined,
+        'outside-of-project',
+      );
+      const project = projectMap.get(projectId);
+      const candidateBrain = path.join(this.paths.brainDir, id);
+      const brainExists = fs.existsSync(candidateBrain);
+      const brainInfo = brainExists ? safeDirSize(candidateBrain) : { bytes: 0, fileCount: 0 };
+      const recInfo = safeDirSize(path.join(this.paths.recordingsDir, id));
+      byId.set(`antigravity:${id}`, {
+        id,
+        source: 'antigravity',
+        projectId,
+        projectName: project?.name || projectId,
+        workspacePath: project?.workspacePaths[0] || null,
+        title: live.annotations?.title || live.state?.summary?.slice(0, 80) || id,
+        preview: live.state?.summary || '',
+        tags: live.annotations?.tags ?? live.metadata?.tags ?? [],
+        archived: Boolean(live.annotations?.archived),
+        pinned: Boolean(live.annotations?.pinned),
+        starred: Boolean(live.annotations?.starred),
+        runState: live.state?.runState || 'RUN_STATE_IDLE',
+        stepCount: 0,
+        createdAt: live.metadata?.createTime || null,
+        updatedAt: live.state?.updateTime || null,
+        brainPath: brainExists ? candidateBrain : null,
+        brainBytes: brainInfo.bytes,
+        recordingBytes: recInfo.bytes,
+        dbBytes: 0,
+        totalBytes: brainInfo.bytes + recInfo.bytes,
+        hasTranscript: fs.existsSync(path.join(candidateBrain, '.system_generated', 'logs', 'transcript.jsonl')),
+        artifactCount: brainExists ? this.countVisibleArtifacts(candidateBrain) : 0,
+      });
+    }
+
+    // Scan brain directories for orphan UUIDs missing from SQLite & LS
+    const scanOrphanBrain = (dir: string, origin: 'antigravity' | 'antigravity-cli') => {
+      if (!fs.existsSync(dir)) return;
+      for (const d of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (!d.isDirectory() || !UUID_RE.test(d.name)) continue;
+        if (byId.has(`antigravity:${d.name}`) || byId.has(`antigravity-cli:${d.name}`)) continue;
+        const full = path.join(dir, d.name);
+        const info = safeDirSize(full);
+        const st = fs.statSync(full);
+        const orphanProjectId = origin === 'antigravity-cli' ? 'default-cli-project' : 'orphan-brain';
+        if (!projectMap.has(orphanProjectId)) {
+          projectMap.set(orphanProjectId, {
+            id: orphanProjectId,
+            name: 'Orphan Brain Folders',
+            workspacePaths: [],
+            folderUris: [],
+            conversationCount: 0,
+            totalBytes: 0,
+            isVirtual: true,
+          });
+        }
+        byId.set(`orphan:${d.name}`, {
+          id: d.name,
+          source: 'orphan',
+          projectId: orphanProjectId,
+          projectName: projectMap.get(orphanProjectId)!.name,
+          workspacePath: null,
+          title: `Orphan (${d.name.slice(0, 8)})`,
+          preview: 'Present in brain/ without summary DB entry',
+          tags: ['orphan'],
+          archived: false,
+          pinned: false,
+          starred: false,
+          runState: 'RUN_STATE_IDLE',
+          stepCount: 0,
+          createdAt: st.birthtime.toISOString(),
+          updatedAt: st.mtime.toISOString(),
+          brainPath: full,
+          brainBytes: info.bytes,
+          recordingBytes: 0,
+          dbBytes: 0,
+          totalBytes: info.bytes,
+          hasTranscript: fs.existsSync(path.join(full, '.system_generated', 'logs', 'transcript.jsonl')),
+          artifactCount: this.countVisibleArtifacts(full),
+        });
+      }
+    };
+    scanOrphanBrain(this.paths.brainDir, 'antigravity');
+    scanOrphanBrain(this.paths.cliBrainDir, 'antigravity-cli');
+
+    // Aggregate project totals before filtering
+    const allConversations = Array.from(byId.values());
+    for (const conv of allConversations) {
+      let proj = projectMap.get(conv.projectId);
+      if (!proj) {
+        proj = {
+          id: conv.projectId,
+          name: conv.projectName || conv.projectId,
+          workspacePaths: conv.workspacePath ? [conv.workspacePath] : [],
+          folderUris: [],
+          conversationCount: 0,
+          totalBytes: 0,
+          isVirtual: !conv.workspacePath,
+        };
+        projectMap.set(conv.projectId, proj);
+      }
+      proj.conversationCount += 1;
+      proj.totalBytes += conv.totalBytes;
+    }
+
+    const q = filters?.query?.trim().toLowerCase();
+    const filtered = allConversations
+      .filter((c) => {
+        if (filters?.projectId && c.projectId !== filters.projectId) return false;
+        if (filters?.source && c.source !== filters.source) return false;
+        if (filters?.includeArchived === false && c.archived) return false;
+        if (q) {
+          const hay = `${c.title} ${c.preview} ${c.id} ${c.projectName} ${c.workspacePath || ''} ${c.tags.join(' ')}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        const ta = a.updatedAt ? Date.parse(a.updatedAt) : 0;
+        const tb = b.updatedAt ? Date.parse(b.updatedAt) : 0;
+        return tb - ta;
+      });
+
+    const projects = Array.from(projectMap.values()).sort((a, b) => {
+      if (a.isVirtual !== b.isVirtual) return a.isVirtual ? 1 : -1;
+      if (b.totalBytes !== a.totalBytes) return b.totalBytes - a.totalBytes;
+      return a.name.localeCompare(b.name);
+    });
+    return {
+      projects,
+      conversations: filtered,
+      lsConnected: this.getLsConnectionInfo().connected,
+    };
+  }
+
+  findTranscriptPath(conversationId: string): string | null {
+    const candidates = [
+      path.join(this.paths.brainDir, conversationId, '.system_generated', 'logs', 'transcript.jsonl'),
+      path.join(this.paths.cliBrainDir, conversationId, '.system_generated', 'logs', 'transcript.jsonl'),
+    ];
+    return candidates.find((p) => fs.existsSync(p)) ?? null;
+  }
+
+  previewTranscript(
+    conversationId: string,
+    offset = 0,
+    limit = 40,
+    query?: string,
+  ): TranscriptPreviewResult {
+    const transcriptPath = this.findTranscriptPath(conversationId);
+    if (!transcriptPath) {
+      return { conversationId, transcriptPath: null, totalLines: 0, offset: 0, limit, steps: [] };
+    }
+
+    const safeLimit = Math.min(Math.max(1, limit), 150);
+    const rawLines = fs
+      .readFileSync(transcriptPath, 'utf8')
+      .split(/\r?\n/)
+      .filter((line) => line.trim().length > 0);
+
+    const q = query?.trim().toLowerCase();
+    const parsedSteps: TranscriptStep[] = [];
+
+    for (let i = 0; i < rawLines.length; i += 1) {
+      try {
+        const obj = JSON.parse(rawLines[i]) as {
+          step_index?: number;
+          source?: string;
+          type?: string;
+          status?: string;
+          created_at?: string;
+          content?: string;
+          tool_calls?: Array<{ name?: string; args?: Record<string, unknown> }>;
+        };
+        const fullContent = typeof obj.content === 'string' ? obj.content : '';
+        const toolCalls = (obj.tool_calls ?? []).map((tc) => ({
+          name: tc.name || 'unknown',
+          argsPreview: JSON.stringify(tc.args ?? {}).slice(0, 180),
+        }));
+
+        if (q) {
+          const hay = `${fullContent} ${toolCalls.map((t) => `${t.name} ${t.argsPreview}`).join(' ')}`.toLowerCase();
+          if (!hay.includes(q)) continue;
+        }
+
+        const truncated = fullContent.length > 3000;
+        parsedSteps.push({
+          stepIndex: typeof obj.step_index === 'number' ? obj.step_index : i,
+          source: obj.source || 'UNKNOWN',
+          type: obj.type || 'GENERIC',
+          status: obj.status || 'DONE',
+          createdAt: obj.created_at || null,
+          content: truncated ? `${fullContent.slice(0, 3000)}\n... [truncated]` : fullContent,
+          toolCalls,
+          truncated,
+        });
+      } catch {
+        // Ignore malformed JSONL line
+      }
+    }
+
+    const safeOffset = Math.max(0, Math.min(offset, parsedSteps.length));
+    return {
+      conversationId,
+      transcriptPath,
+      totalLines: parsedSteps.length,
+      offset: safeOffset,
+      limit: safeLimit,
+      steps: parsedSteps.slice(safeOffset, safeOffset + safeLimit),
+    };
+  }
+
+  async updateConversation(
+    conversationId: string,
+    annotations: {
+      title?: string;
+      tags?: string[];
+      archived?: boolean;
+      pinned?: boolean;
+      starred?: boolean;
+      conversationGroupId?: string;
+    },
+  ): Promise<unknown> {
+    return this.callConversationService('UpdateConversation', {
+      conversationId,
+      annotations,
+    });
+  }
+
+  private deleteLocalConversationData(conversationIds: string[]): {
+    dbUpdated: string[];
+    removedPaths: string[];
+  } {
+    if (conversationIds.length === 0) {
+      return { dbUpdated: [], removedPaths: [] };
+    }
+
+    const dbUpdated: string[] = [];
+    for (const dbPath of [this.paths.summariesDb, this.paths.cliSummariesDb]) {
+      if (!fs.existsSync(dbPath)) continue;
+      const placeholders = conversationIds.map(() => '?').join(', ');
+      const ro = new DatabaseSync(dbPath, { readOnly: true });
+      const existsRow = ro
+        .prepare(
+          `SELECT COUNT(*) as cnt FROM conversation_summaries WHERE conversation_id IN (${placeholders})`,
+        )
+        .get(...conversationIds) as { cnt?: number } | undefined;
+      ro.close();
+      if (!existsRow?.cnt) continue;
+
+      createSqliteBackup(dbPath);
+
+      const rw = new DatabaseSync(dbPath);
+      try {
+        rw.exec('PRAGMA busy_timeout = 3000;');
+        rw.exec('BEGIN;');
+        rw.prepare(
+          `DELETE FROM conversation_summaries WHERE conversation_id IN (${placeholders})`,
+        ).run(...conversationIds);
+        try {
+          rw.prepare(
+            `DELETE FROM conversations_fts WHERE conversation_id IN (${placeholders})`,
+          ).run(...conversationIds);
+        } catch {
+          // ignore if FTS table absent
+        }
+        try {
+          rw.prepare(
+            `DELETE FROM conversation_parents WHERE conversation_id IN (${placeholders}) OR parent_id IN (${placeholders})`,
+          ).run(...conversationIds, ...conversationIds);
+        } catch {
+          // ignore
+        }
+        rw.exec('COMMIT;');
+        try {
+          rw.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+        } catch {
+          // ignore
+        }
+      } catch (err) {
+        try {
+          rw.exec('ROLLBACK;');
+        } catch {
+          // ignore
+        }
+        throw err;
+      } finally {
+        rw.close();
+      }
+      dbUpdated.push(dbPath);
+    }
+
+    const removedPaths: string[] = [];
+    for (const conversationId of conversationIds) {
+      const targets = [
+        path.join(this.paths.brainDir, conversationId),
+        path.join(this.paths.cliBrainDir, conversationId),
+        path.join(this.paths.recordingsDir, conversationId),
+        path.join(this.paths.conversationsDir, `${conversationId}.db`),
+        path.join(this.paths.conversationsDir, `${conversationId}.pb`),
+        path.join(this.paths.cliConversationsDir, `${conversationId}.db`),
+        path.join(this.paths.cliConversationsDir, `${conversationId}.pb`),
+        path.join(this.paths.annotationsDir, `${conversationId}.pbtxt`),
+        path.join(this.paths.antigravityDir, 'presence', `${conversationId}.lock`),
+      ];
+      for (const t of targets) {
+        if (!fs.existsSync(t)) continue;
+        fs.rmSync(t, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+        removedPaths.push(t);
+      }
+    }
+
+    const protoPath = path.join(this.paths.antigravityDir, 'agyhub_summaries_proto.pb');
+    pruneSummariesProtoFile(protoPath, new Set(conversationIds));
+
+    this.state?.removeReboundProjects(conversationIds);
+    this.state?.addDeletedConversations(conversationIds);
+    return { dbUpdated, removedPaths };
+  }
+
+  async deleteConversation(
+    conversationId: string,
+    confirmId: string,
+    options?: { localOnly?: boolean },
+  ): Promise<Record<string, unknown>> {
+    if (confirmId !== conversationId) {
+      throw new Error('Delete confirmation mismatch: confirmId must match conversationId exactly.');
+    }
+
+    const { conversations } = await this.listProjectsAndConversations({ includeArchived: true });
+    const conv = conversations.find((c) => c.id === conversationId);
+    if (conv?.runState === 'RUN_STATE_RUNNING') {
+      throw new Error(
+        `Cannot delete active RUN_STATE_RUNNING conversation (${conversationId}). Stop it first.`,
+      );
+    }
+
+    if (this.getLsConnectionInfo().connected && conv?.source !== 'orphan' && !options?.localOnly) {
+      const apiRes = await this.callConversationService('DeleteConversation', { conversationId });
+      this.state?.removeReboundProject(conversationId);
+      return { mode: 'live_api', conversationId, apiRes };
+    }
+
+    const { dbUpdated, removedPaths } = this.deleteLocalConversationData([conversationId]);
+    return {
+      mode: 'local_delete',
+      conversationId,
+      dbUpdated,
+      removedPaths,
+      note: 'Deleted locally from SQLite and disk. Note: Antigravity holds an in-memory/proto summary cache while running and may restore an empty ghost entry on restart unless deleted via the Side Panel (+) chat agent or Antigravity sidebar.',
+    };
+  }
+
+  async deleteConversationsBulk(params: {
+    conversationIds: string[];
+    confirmPhrase: string;
+    localOnly?: boolean;
+  }): Promise<{
+    mode: 'live_api' | 'local_delete' | 'mixed';
+    deletedIds: string[];
+    skippedRunning: string[];
+    errors: Array<{ id: string; error: string }>;
+    dbUpdated: string[];
+    removedPaths: string[];
+  }> {
+    const uniqueIds = Array.from(
+      new Set(params.conversationIds.map((id) => id.trim()).filter(Boolean)),
+    );
+    if (uniqueIds.length === 0) {
+      throw new Error('No conversations selected for bulk deletion.');
+    }
+    const expectedPhrase = `DELETE ${uniqueIds.length}`;
+    if (params.confirmPhrase.trim() !== expectedPhrase) {
+      throw new Error(
+        `Bulk delete confirmation mismatch: expected "${expectedPhrase}", received "${params.confirmPhrase}".`,
+      );
+    }
+
+    const { conversations } = await this.listProjectsAndConversations({ includeArchived: true });
+    const skippedRunning: string[] = [];
+    const eligibleIds: string[] = [];
+    const nonOrphanIds: string[] = [];
+    const orphanIds: string[] = [];
+
+    for (const id of uniqueIds) {
+      const matches = conversations.filter((c) => c.id === id);
+      if (matches.some((m) => m.runState === 'RUN_STATE_RUNNING')) {
+        skippedRunning.push(id);
+        continue;
+      }
+      eligibleIds.push(id);
+      if (matches.length > 0 && matches.every((m) => m.source === 'orphan')) {
+        orphanIds.push(id);
+      } else {
+        nonOrphanIds.push(id);
+      }
+    }
+
+    if (eligibleIds.length === 0) {
+      return {
+        mode: 'local_delete',
+        deletedIds: [],
+        skippedRunning,
+        errors: [],
+        dbUpdated: [],
+        removedPaths: [],
+      };
+    }
+
+    const lsOnline = this.getLsConnectionInfo().connected && !params.localOnly;
+    if (lsOnline) {
+      const deletedIds: string[] = [];
+      const errors: Array<{ id: string; error: string }> = [];
+      for (const id of nonOrphanIds) {
+        try {
+          await this.callConversationService('DeleteConversation', { conversationId: id });
+          this.state?.removeReboundProject(id);
+          deletedIds.push(id);
+        } catch (err) {
+          errors.push({ id, error: (err as Error).message });
+        }
+      }
+      let dbUpdated: string[] = [];
+      let removedPaths: string[] = [];
+      if (orphanIds.length > 0) {
+        const localRes = this.deleteLocalConversationData(orphanIds);
+        dbUpdated = localRes.dbUpdated;
+        removedPaths = localRes.removedPaths;
+        deletedIds.push(...orphanIds);
+      }
+      return {
+        mode: orphanIds.length > 0 && nonOrphanIds.length > 0 ? 'mixed' : 'live_api',
+        deletedIds,
+        skippedRunning,
+        errors,
+        dbUpdated,
+        removedPaths,
+      };
+    }
+
+    const { dbUpdated, removedPaths } = this.deleteLocalConversationData(eligibleIds);
+    return {
+      mode: 'local_delete',
+      deletedIds: eligibleIds,
+      skippedRunning,
+      errors: [],
+      dbUpdated,
+      removedPaths,
+    };
+  }
+
+  async forkConversation(params: {
+    sourceConversationId: string;
+    targetProjectId: string;
+    newTitle?: string;
+    tags?: string[];
+    model?: string;
+    copyPlansAndScratch?: boolean;
+  }): Promise<{ conversation: LsConversation; copiedFiles: number; seedPromptPreview: string }> {
+    const { conversations } = await this.listProjectsAndConversations({ includeArchived: true });
+    const src = conversations.find((c) => c.id === params.sourceConversationId);
+    const preview = this.previewTranscript(params.sourceConversationId, 0, 50);
+    const tailSteps = preview.steps.slice(-6);
+
+    const contextLines = [
+      `Forked from conversation ${params.sourceConversationId}`,
+      src ? `Original Title: ${src.title}` : '',
+      src ? `Original Project: ${src.projectName} (${src.projectId})` : '',
+      '',
+      'Recent conversation context:',
+      ...tailSteps.map(
+        (s) => `[Step ${s.stepIndex} | ${s.source}]: ${s.content.slice(0, 500).replace(/\s+/g, ' ')}`,
+      ),
+    ].filter(Boolean);
+
+    const seedPrompt = contextLines.join('\n');
+    const title = params.newTitle?.trim() || `Fork: ${src?.title || params.sourceConversationId.slice(0, 8)}`;
+
+    const created = await this.callConversationService<{ conversation: LsConversation }>(
+      'CreateConversation',
+      {
+        projectId: params.targetProjectId,
+        title,
+        tags: params.tags ?? ['forked'],
+        model: params.model || 'flash',
+        prompt: [{ text: seedPrompt }],
+      },
+    );
+
+    let copiedFiles = 0;
+    if (params.copyPlansAndScratch && created.conversation?.id) {
+      if (src?.brainPath && fs.existsSync(src.brainPath)) {
+        const destDir = path.join(
+          this.paths.brainDir,
+          created.conversation.id,
+          `forked_from_${params.sourceConversationId.slice(0, 8)}`,
+        );
+        copiedFiles += this.copyDirRecursiveNonSystem(src.brainPath, destDir);
+      }
+      const srcRecDir = path.join(this.paths.recordingsDir, params.sourceConversationId);
+      if (fs.existsSync(srcRecDir)) {
+        const destRecDir = path.join(this.paths.recordingsDir, created.conversation.id);
+        copiedFiles += this.copyDirRecursiveNonSystem(srcRecDir, destRecDir);
+      }
+    }
+
+    if (
+      created.conversation?.id &&
+      created.conversation.metadata?.projectId !== params.targetProjectId
+    ) {
+      this.state?.setReboundProject(created.conversation.id, params.targetProjectId);
+    }
+
+    return {
+      conversation: created.conversation,
+      copiedFiles,
+      seedPromptPreview: seedPrompt.slice(0, 400),
+    };
+  }
+
+  private isProtectedRootPath(targetPath: string): boolean {
+    const resolved = path.resolve(targetPath).toLowerCase();
+    const parsed = path.parse(resolved);
+    if (resolved === parsed.root.toLowerCase()) return true;
+    const protectedSet = new Set(
+      [
+        os.homedir(),
+        this.paths.geminiRoot,
+        'G:\\My Drive',
+        this.state?.getConfig().projectsRoot,
+        this.state?.getConfig().vaultRoot,
+        this.state?.getConfig().backupRoot,
+      ]
+        .filter((p): p is string => Boolean(p))
+        .map((p) => path.resolve(p).toLowerCase()),
+    );
+    return protectedSet.has(resolved);
+  }
+
+  createProject(params: {
+    name: string;
+    folderPath: string;
+    createFolderIfMissing?: boolean;
+  }): ProjectSummary {
+    const cleanName = params.name.trim();
+    if (!cleanName) throw new Error('Project name is required.');
+    const resolvedFolder = path.resolve(params.folderPath.trim());
+    if (!resolvedFolder) throw new Error('Project folderPath is required.');
+    if (this.isProtectedRootPath(resolvedFolder)) {
+      throw new Error(
+        `Cannot create a project pointing directly at protected root folder "${resolvedFolder}". Use a subfolder inside it instead.`,
+      );
+    }
+
+    if (!fs.existsSync(resolvedFolder)) {
+      if (params.createFolderIfMissing !== false) {
+        fs.mkdirSync(resolvedFolder, { recursive: true });
+      } else {
+        throw new Error(`Target folder does not exist: ${resolvedFolder}`);
+      }
+    } else if (!fs.statSync(resolvedFolder).isDirectory()) {
+      throw new Error(`Target path is not a directory: ${resolvedFolder}`);
+    }
+
+    const existing = this.readProjects();
+    for (const proj of existing.values()) {
+      if (
+        proj.workspacePaths.some((p) => path.resolve(p).toLowerCase() === resolvedFolder.toLowerCase())
+      ) {
+        throw new Error(`A project ("${proj.name}") already points to ${resolvedFolder}.`);
+      }
+    }
+
+    const id = crypto.randomUUID();
+    const folderUri = pathToFolderUri(resolvedFolder);
+    const projectJson = {
+      id,
+      name: cleanName,
+      projectResources: {
+        resources: [{ folderUri }],
+      },
+      permissionGrants: {
+        v2Migrated: true,
+      },
+      settings: {},
+      isWorkspaceOnly: false,
+    };
+
+    fs.mkdirSync(this.paths.projectsDir, { recursive: true });
+    const targetFile = path.join(this.paths.projectsDir, `${id}.json`);
+    const tmpFile = `${targetFile}.${process.pid}.tmp`;
+    fs.writeFileSync(tmpFile, JSON.stringify(projectJson, null, 2), 'utf8');
+    fs.renameSync(tmpFile, targetFile);
+
+    return {
+      id,
+      name: cleanName,
+      workspacePaths: [resolvedFolder],
+      folderUris: [folderUri],
+      conversationCount: 0,
+      totalBytes: 0,
+      isVirtual: false,
+    };
+  }
+
+  async moveConversationToProject(params: {
+    conversationId: string;
+    targetProjectId: string;
+    mode?: MoveConversationMode;
+    archiveOriginal?: boolean;
+    copyPlansAndScratch?: boolean;
+    newTitle?: string;
+  }): Promise<Record<string, unknown>> {
+    const projects = this.readProjects();
+    const targetProject = projects.get(params.targetProjectId);
+    if (!targetProject) {
+      throw new Error(`Target project not found: ${params.targetProjectId}`);
+    }
+
+    const mode: MoveConversationMode = params.mode ?? 'safe_rehome';
+    const { conversations } = await this.listProjectsAndConversations({ includeArchived: true });
+    const src = conversations.find((c) => c.id === params.conversationId);
+    if (!src) {
+      throw new Error(`Conversation not found: ${params.conversationId}`);
+    }
+
+    if (mode === 'safe_rehome') {
+      const forked = await this.forkConversation({
+        sourceConversationId: params.conversationId,
+        targetProjectId: params.targetProjectId,
+        newTitle: params.newTitle?.trim() || src.title,
+        tags: src.tags.filter((t) => t !== 'orphan'),
+        copyPlansAndScratch: params.copyPlansAndScratch ?? true,
+      });
+
+      if (forked.conversation?.id) {
+        this.state?.setReboundProject(forked.conversation.id, params.targetProjectId);
+      }
+
+      let archivedOriginal = false;
+      let archiveWarning: string | null = null;
+      if (params.archiveOriginal !== false && src.source !== 'orphan') {
+        try {
+          await this.updateConversation(params.conversationId, { archived: true });
+          archivedOriginal = true;
+        } catch (err) {
+          archiveWarning = (err as Error).message;
+        }
+      }
+
+      return {
+        mode: 'safe_rehome',
+        sourceConversationId: params.conversationId,
+        newConversationId: forked.conversation?.id,
+        targetProjectId: params.targetProjectId,
+        copiedFiles: forked.copiedFiles,
+        archivedOriginal,
+        archiveWarning,
+      };
+    }
+
+    // Advanced SQLite Rebind (updates ALL DBs + raw_summary protobuf + WAL checkpoint)
+    const dbCandidates = Array.from(
+      new Set([
+        src.source === 'antigravity-cli' ? this.paths.cliSummariesDb : this.paths.summariesDb,
+        this.paths.summariesDb,
+        this.paths.cliSummariesDb,
+      ]),
+    );
+    const updatedDbPaths: string[] = [];
+    const backupPaths: string[] = [];
+    const workspaceUrisVal =
+      targetProject.folderUris.length > 0 ? JSON.stringify(targetProject.folderUris) : '';
+    const primaryFolderUri = targetProject.folderUris[0] ?? '';
+
+    for (const dbPath of dbCandidates) {
+      if (!fs.existsSync(dbPath)) continue;
+      const checkDb = new DatabaseSync(dbPath, { readOnly: true });
+      let existingRow: { conversation_id: string; raw_summary?: Uint8Array | null } | undefined;
+      try {
+        existingRow = checkDb
+          .prepare(
+            'SELECT conversation_id, raw_summary FROM conversation_summaries WHERE conversation_id = ?',
+          )
+          .get(params.conversationId) as
+          | { conversation_id: string; raw_summary?: Uint8Array | null }
+          | undefined;
+      } catch {
+        // Fallback for test fixtures or legacy tables without raw_summary column
+        existingRow = checkDb
+          .prepare('SELECT conversation_id FROM conversation_summaries WHERE conversation_id = ?')
+          .get(params.conversationId) as { conversation_id: string } | undefined;
+      } finally {
+        checkDb.close();
+      }
+      if (!existingRow) continue;
+
+      const backupPath = createSqliteBackup(dbPath);
+      backupPaths.push(backupPath);
+
+      let patchedRawSummary: Buffer | null = null;
+      if (existingRow.raw_summary && existingRow.raw_summary.length > 0) {
+        try {
+          patchedRawSummary = patchConversationSummaryProto(existingRow.raw_summary, {
+            projectId: params.targetProjectId,
+            workspaceUri: primaryFolderUri,
+          });
+        } catch {
+          patchedRawSummary = null;
+        }
+      }
+
+      const rwDb = new DatabaseSync(dbPath);
+      try {
+        rwDb.exec('PRAGMA busy_timeout = 3000;');
+        rwDb.exec('BEGIN;');
+        if (patchedRawSummary) {
+          rwDb
+            .prepare(
+              'UPDATE conversation_summaries SET project_id = ?, workspace_uris = ?, raw_summary = ? WHERE conversation_id = ?',
+            )
+            .run(params.targetProjectId, workspaceUrisVal, patchedRawSummary, params.conversationId);
+        } else {
+          rwDb
+            .prepare(
+              'UPDATE conversation_summaries SET project_id = ?, workspace_uris = ? WHERE conversation_id = ?',
+            )
+            .run(params.targetProjectId, workspaceUrisVal, params.conversationId);
+        }
+        rwDb.exec('COMMIT;');
+        try {
+          rwDb.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+        } catch {
+          // ignore if WAL inactive
+        }
+      } catch (err) {
+        try {
+          rwDb.exec('ROLLBACK;');
+        } catch {
+          // ignore
+        }
+        throw err;
+      } finally {
+        rwDb.close();
+      }
+      updatedDbPaths.push(dbPath);
+    }
+
+    if (updatedDbPaths.length === 0) {
+      throw new Error(
+        `Conversation ${params.conversationId} was not found in conversation_summaries.db; use safe_rehome instead.`,
+      );
+    }
+
+    const updatedTrajectoryDbs = patchTrajectoryDbFiles(this.paths, [params.conversationId], {
+      projectId: params.targetProjectId,
+      workspaceUri: primaryFolderUri,
+    });
+
+    this.state?.setReboundProject(params.conversationId, params.targetProjectId);
+
+    return {
+      mode: 'rebind_sqlite',
+      conversationId: params.conversationId,
+      targetProjectId: params.targetProjectId,
+      dbPath: updatedDbPaths[0],
+      updatedDbPaths,
+      updatedTrajectoryDbs,
+      backupPath: backupPaths[0],
+      backupPaths,
+      note: 'SQLite project_id, workspace_uris, raw_summary, and trajectory_metadata_blob updated (preserving all chat messages). Close/reopen Antigravity if its running Language Server memory still caches the old project.',
+    };
+  }
+
+  scanUnregisteredProjectFolders(projectsRoot: string): UnregisteredProjectFolder[] {
+    const projects = this.readProjects();
+    const registeredPaths = new Set<string>();
+    for (const proj of projects.values()) {
+      for (const wp of proj.workspacePaths) {
+        registeredPaths.add(path.resolve(wp).toLowerCase());
+      }
+    }
+
+    const skipNames = new Set(['projects', 'backups', 'skills', '.git', 'node_modules']);
+    const searchRoots = [path.resolve(projectsRoot)];
+    const parent = path.dirname(path.resolve(projectsRoot));
+    if (
+      path.basename(path.resolve(projectsRoot)).toLowerCase() === 'projects' &&
+      fs.existsSync(parent)
+    ) {
+      searchRoots.push(parent);
+    }
+
+    const results: UnregisteredProjectFolder[] = [];
+    const seen = new Set<string>();
+
+    for (const rootDir of searchRoots) {
+      if (!fs.existsSync(rootDir)) continue;
+      let entries: fs.Dirent[];
+      try {
+        entries = fs.readdirSync(rootDir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const entry of entries) {
+        if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+        if (skipNames.has(entry.name.toLowerCase())) continue;
+        const fullPath = path.resolve(rootDir, entry.name);
+        const key = fullPath.toLowerCase();
+        if (seen.has(key) || registeredPaths.has(key)) continue;
+        seen.add(key);
+        let topCount = 0;
+        try {
+          topCount = fs.readdirSync(fullPath).length;
+        } catch {
+          topCount = 0;
+        }
+        results.push({
+          name: entry.name,
+          fullPath,
+          fileCount: topCount,
+        });
+      }
+    }
+
+    return results.sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  renameOrUpdateProject(params: {
+    projectId: string;
+    name?: string;
+    folderPath?: string;
+    rebindPathOnly?: boolean;
+  }): ProjectSummary {
+    const projectJsonPath = path.join(this.paths.projectsDir, `${params.projectId}.json`);
+    if (!fs.existsSync(projectJsonPath)) {
+      throw new Error(`Project config not found: ${projectJsonPath}`);
+    }
+    const rawProj = JSON.parse(fs.readFileSync(projectJsonPath, 'utf8')) as {
+      id?: string;
+      name?: string;
+      projectResources?: { resources?: Array<{ folderUri?: string }> };
+      sidecar?: unknown;
+      [key: string]: unknown;
+    };
+
+    if (
+      params.projectId === 'outside-of-project' ||
+      params.projectId === 'default-cli-project' ||
+      rawProj.sidecar
+    ) {
+      throw new Error(`Cannot rename or edit virtual/sidecar project "${params.projectId}".`);
+    }
+
+    const oldUri = rawProj.projectResources?.resources?.[0]?.folderUri || '';
+    const oldPath = oldUri ? path.resolve(folderUriToPath(oldUri)) : '';
+
+    if (params.name !== undefined) {
+      const cleanName = params.name.trim();
+      if (!cleanName) throw new Error('Project name cannot be empty.');
+      rawProj.name = cleanName;
+    }
+
+    let finalFolder = oldPath;
+    let finalUri = oldUri;
+
+    if (params.rebindPathOnly && params.folderPath?.trim()) {
+      const candidate = path.resolve(params.folderPath.trim());
+      if (this.isProtectedRootPath(candidate)) {
+        throw new Error(`Refusing to bind project to protected root folder: ${candidate}`);
+      }
+      if (!fs.existsSync(candidate) || !fs.statSync(candidate).isDirectory()) {
+        throw new Error(`Target folder does not exist or is not a directory: ${candidate}`);
+      }
+      finalFolder = candidate;
+      finalUri = pathToFolderUri(candidate);
+      if (rawProj.projectResources?.resources?.[0]) {
+        rawProj.projectResources.resources[0].folderUri = finalUri;
+      } else {
+        rawProj.projectResources = { resources: [{ folderUri: finalUri }] };
+      }
+
+      // Sync workspace_uris in conversation_summaries.db
+      const newWorkspaceUris = JSON.stringify([finalUri]);
+      for (const dbPath of [this.paths.summariesDb, this.paths.cliSummariesDb]) {
+        if (!fs.existsSync(dbPath)) continue;
+        try {
+          const ro = new DatabaseSync(dbPath, { readOnly: true });
+          const cntRow = ro
+            .prepare('SELECT COUNT(*) as cnt FROM conversation_summaries WHERE project_id = ?')
+            .get(params.projectId) as { cnt?: number } | undefined;
+          ro.close();
+          if (!cntRow?.cnt) continue;
+          const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+          fs.copyFileSync(dbPath, `${dbPath}.bak-${stamp}`);
+          const rw = new DatabaseSync(dbPath);
+          try {
+            rw.exec('PRAGMA busy_timeout = 3000;');
+            rw.prepare('UPDATE conversation_summaries SET workspace_uris = ? WHERE project_id = ?').run(
+              newWorkspaceUris,
+              params.projectId,
+            );
+          } finally {
+            rw.close();
+          }
+        } catch {
+          // ignore if DB locked
+        }
+      }
+
+      if (this.state) {
+        const cfg = this.state.getConfig();
+        const updatedBookmarks = cfg.workspaceBookmarks.map((b) =>
+          oldPath && path.resolve(b).toLowerCase() === oldPath.toLowerCase() ? finalFolder : b,
+        );
+        if (!updatedBookmarks.some((b) => path.resolve(b).toLowerCase() === finalFolder.toLowerCase())) {
+          updatedBookmarks.push(finalFolder);
+        }
+        this.state.saveConfig({ workspaceBookmarks: updatedBookmarks });
+      }
+    }
+
+    const tmpFile = `${projectJsonPath}.${process.pid}.tmp`;
+    fs.writeFileSync(tmpFile, JSON.stringify(rawProj, null, 2), 'utf8');
+    fs.renameSync(tmpFile, projectJsonPath);
+
+    return {
+      id: params.projectId,
+      name: String(rawProj.name || params.projectId),
+      workspacePaths: finalFolder ? [finalFolder] : [],
+      folderUris: finalUri ? [finalUri] : [],
+      conversationCount: 0,
+      totalBytes: 0,
+      isVirtual: !finalFolder,
+    };
+  }
+
+  async deleteProject(params: {
+    projectId: string;
+    confirmName: string;
+    deleteFolderFromDisk?: boolean;
+  }): Promise<{ deletedProjectId: string; deletedName: string; deletedFolderPath: string | null }> {
+    const projectJsonPath = path.join(this.paths.projectsDir, `${params.projectId}.json`);
+    if (!fs.existsSync(projectJsonPath)) {
+      throw new Error(`Project config not found: ${projectJsonPath}`);
+    }
+    const rawProj = JSON.parse(fs.readFileSync(projectJsonPath, 'utf8')) as {
+      id?: string;
+      name?: string;
+      projectResources?: { resources?: Array<{ folderUri?: string }> };
+      sidecar?: unknown;
+    };
+
+    if (
+      params.projectId === 'outside-of-project' ||
+      params.projectId === 'default-cli-project' ||
+      rawProj.sidecar
+    ) {
+      throw new Error(`Cannot delete built-in or sidecar project "${params.projectId}".`);
+    }
+
+    const projName = String(rawProj.name || params.projectId);
+    if (params.confirmName.trim() !== projName) {
+      throw new Error(
+        `Project delete confirmation mismatch: expected "${projName}", received "${params.confirmName}".`,
+      );
+    }
+
+    const { conversations } = await this.listProjectsAndConversations({
+      projectId: params.projectId,
+      includeArchived: true,
+    });
+    if (conversations.length > 0) {
+      throw new Error(
+        `Cannot delete project "${projName}": it still has ${conversations.length} conversation(s). Move or delete them first.`,
+      );
+    }
+
+    const firstUri = rawProj.projectResources?.resources?.[0]?.folderUri || '';
+    const workspacePath = firstUri ? path.resolve(folderUriToPath(firstUri)) : null;
+
+    let deletedFolderPath: string | null = null;
+    if (params.deleteFolderFromDisk && workspacePath) {
+      if (this.isProtectedRootPath(workspacePath)) {
+        throw new Error(
+          `Refusing to delete protected root folder from disk: ${workspacePath}. Project will not be removed.`,
+        );
+      }
+      if (fs.existsSync(workspacePath)) {
+        fs.rmSync(workspacePath, { recursive: true, force: true });
+        deletedFolderPath = workspacePath;
+      }
+    }
+
+    fs.unlinkSync(projectJsonPath);
+
+    if (this.state && workspacePath) {
+      const cfg = this.state.getConfig();
+      const filtered = cfg.workspaceBookmarks.filter(
+        (b) => path.resolve(b).toLowerCase() !== workspacePath.toLowerCase(),
+      );
+      this.state.saveConfig({ workspaceBookmarks: filtered });
+    }
+
+    return {
+      deletedProjectId: params.projectId,
+      deletedName: projName,
+      deletedFolderPath,
+    };
+  }
+
+  scanGarbage(precomputedConversations?: ConversationEntry[]): GarbageReport {
+    const conversations =
+      precomputedConversations ?? [];
+
+    const ghostIds = Array.from(
+      new Set(
+        conversations
+          .filter(
+            (c) =>
+              (c.isGhost || c.isGarbageStub) &&
+              c.source !== 'orphan' &&
+              c.totalBytes === 0 &&
+              c.runState !== 'RUN_STATE_RUNNING',
+          )
+          .map((c) => c.id),
+      ),
+    );
+    const ghostSet = new Set(ghostIds);
+    const deletedSet = new Set(this.state?.getDeletedConversations() ?? []);
+
+    const protoPath = path.join(this.paths.antigravityDir, 'agyhub_summaries_proto.pb');
+    const protoCacheHits = countProtoCacheHits(protoPath, ghostSet);
+
+    const activeNonGhostIds = new Set(
+      conversations
+        .filter((c) => !c.isGhost && !c.isGarbageStub)
+        .map((c) => c.id),
+    );
+
+    const deadLocks: string[] = [];
+    const presenceDir = path.join(this.paths.antigravityDir, 'presence');
+    if (fs.existsSync(presenceDir)) {
+      for (const entry of fs.readdirSync(presenceDir, { withFileTypes: true })) {
+        if (!entry.isFile() || !entry.name.endsWith('.lock')) continue;
+        const lockId = entry.name.slice(0, -'.lock'.length);
+        if (ghostSet.has(lockId) || deletedSet.has(lockId) || !activeNonGhostIds.has(lockId)) {
+          deadLocks.push(path.join(presenceDir, entry.name));
+        }
+      }
+    }
+
+    const staleBackups: string[] = [];
+    let staleBackupBytes = 0;
+    const backupDirs = [
+      this.paths.antigravityDir,
+      this.paths.cliDir,
+      this.paths.conversationsDir,
+      this.paths.cliConversationsDir,
+    ];
+    for (const dir of backupDirs) {
+      if (!fs.existsSync(dir)) continue;
+      const groups = new Map<string, string[]>();
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (!entry.isFile()) continue;
+        const idx = entry.name.indexOf('.bak-');
+        if (idx <= 0) continue;
+        const baseKey = entry.name.slice(0, idx);
+        const list = groups.get(baseKey) ?? [];
+        list.push(entry.name);
+        groups.set(baseKey, list);
+      }
+      for (const names of groups.values()) {
+        names.sort((a, b) => b.localeCompare(a));
+        for (const stale of names.slice(3)) {
+          const full = path.join(dir, stale);
+          try {
+            staleBackupBytes += fs.statSync(full).size;
+            staleBackups.push(full);
+          } catch {
+            // ignore
+          }
+        }
+      }
+    }
+
+    const orphanEntries = conversations.filter((c) => c.source === 'orphan');
+    const orphanIds = Array.from(new Set(orphanEntries.map((c) => c.id)));
+    const orphanBytes = orphanEntries.reduce((sum, c) => sum + c.totalBytes, 0);
+
+    return {
+      ghostIds,
+      protoCacheHits,
+      deadLocks,
+      staleBackups,
+      staleBackupBytes,
+      orphanIds,
+      orphanBytes,
+    };
+  }
+
+  async cleanGarbage(options?: {
+    cleanGhosts?: boolean;
+    cleanLocks?: boolean;
+    cleanBackups?: boolean;
+    cleanOrphans?: boolean;
+  }): Promise<CleanGarbageResult> {
+    const cleanGhosts = options?.cleanGhosts ?? true;
+    const cleanLocks = options?.cleanLocks ?? true;
+    const cleanBackups = options?.cleanBackups ?? true;
+    const cleanOrphans = options?.cleanOrphans ?? false;
+
+    const { conversations } = await this.listProjectsAndConversations({ includeArchived: true });
+    const report = this.scanGarbage(conversations);
+
+    let removedGhostIds: string[] = [];
+    let protoCacheEntriesRemoved = 0;
+    let removedLocks = 0;
+    let removedBackups = 0;
+    let removedOrphans: string[] = [];
+    let bytesFreed = 0;
+
+    if (cleanGhosts && report.ghostIds.length > 0) {
+      this.deleteLocalConversationData(report.ghostIds);
+      removedGhostIds = report.ghostIds;
+      protoCacheEntriesRemoved = report.protoCacheHits;
+    }
+
+    if (cleanLocks) {
+      for (const lockPath of report.deadLocks) {
+        if (!fs.existsSync(lockPath)) continue;
+        try {
+          const sz = fs.statSync(lockPath).size;
+          fs.rmSync(lockPath, { force: true });
+          bytesFreed += sz;
+          removedLocks += 1;
+        } catch {
+          // ignore locked presence file
+        }
+      }
+    }
+
+    if (cleanBackups) {
+      for (const bakPath of report.staleBackups) {
+        if (!fs.existsSync(bakPath)) continue;
+        try {
+          const sz = fs.statSync(bakPath).size;
+          fs.unlinkSync(bakPath);
+          bytesFreed += sz;
+          removedBackups += 1;
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    if (cleanOrphans && report.orphanIds.length > 0) {
+      this.deleteLocalConversationData(report.orphanIds);
+      removedOrphans = report.orphanIds;
+      bytesFreed += report.orphanBytes;
+    }
+
+    return {
+      removedGhostIds,
+      protoCacheEntriesRemoved,
+      removedLocks,
+      removedBackups,
+      removedOrphans,
+      bytesFreed,
+    };
+  }
+}

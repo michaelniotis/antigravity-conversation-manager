@@ -1,0 +1,1395 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Archive,
+  FolderKanban,
+  HardDrive,
+  LayoutDashboard,
+  RefreshCw,
+  Settings,
+} from 'lucide-react';
+import { useApp, useDocumentTheme, useHostStyles } from '@modelcontextprotocol/ext-apps/react';
+import type {
+  ArchiveMode,
+  BackupRecord,
+  CleanGarbageResult,
+  ConversationEntry,
+  CustomDirectoryEntry,
+  OpenManagerPayload,
+  ProjectSummary,
+  TabId,
+  TranscriptPreviewResult,
+  VaultSkillsOverview,
+} from '../shared/types';
+import { extractStructured, GITHUB_URL, openExternalUrl, openFileInAuxPane } from './utils';
+import { IMPLODER_XM_BASE64 } from './assets/imploderTrack';
+import { type XmRepeatMode } from './audio/xmParser';
+import { decodeBase64Bytes, parseXmModule, XmAudioPlayer } from './audio/xmPlayer';
+import { AmigaHeroBanner } from './components/AmigaHeroBanner';
+import { AmigaMenuRail, type AmigaMenuAction } from './components/AmigaMenuRail';
+import { CleanGarbageModal } from './components/CleanGarbageModal';
+import { DashboardTab } from './components/DashboardTab';
+import { ProjectsTab } from './components/ProjectsTab';
+import { VaultTab } from './components/VaultTab';
+import { ArtifactsTab } from './components/ArtifactsTab';
+import { ConfigTab } from './components/ConfigTab';
+
+export const App: React.FC = () => {
+  const [payload, setPayload] = useState<OpenManagerPayload | null>(null);
+  const [activeTab, setActiveTab] = useState<TabId>('dashboard');
+  const [navFilter, setNavFilter] = useState<{ projectId?: string; conversationId?: string }>({});
+  const [busy, setBusy] = useState(false);
+  const [showCleanGarbage, setShowCleanGarbage] = useState(false);
+  const [viewMode, setViewMode] = useState<'amiga' | 'original'>(() => {
+    try {
+      return window.localStorage.getItem('agy_cm_view_mode') === 'original' ? 'original' : 'amiga';
+    } catch {
+      return 'amiga';
+    }
+  });
+  const [crtFx, setCrtFx] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('agy_cm_crt_fx') !== 'off';
+    } catch {
+      return true;
+    }
+  });
+  const [musicEnabled, setMusicEnabled] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('agy_cm_music') !== 'off';
+    } catch {
+      return true;
+    }
+  });
+  const [musicVolume, setMusicVolume] = useState<number>(() => {
+    try {
+      const saved = Number(window.localStorage.getItem('agy_cm_music_vol'));
+      return Number.isFinite(saved) && saved >= 0 && saved <= 1 ? saved : 0.65;
+    } catch {
+      return 0.65;
+    }
+  });
+  const [musicState, setMusicState] = useState<'playing' | 'blocked' | 'paused'>('paused');
+  const [repeatMode, setRepeatMode] = useState<XmRepeatMode>(() => {
+    try {
+      const saved = window.localStorage.getItem('agy_cm_music_rpt');
+      return saved === 'pattern' || saved === 'off' ? saved : 'song';
+    } catch {
+      return 'song';
+    }
+  });
+  const [musicPos, setMusicPos] = useState<{ order: number; totalOrders: number }>({
+    order: 0,
+    totalOrders: 64,
+  });
+  const [vuLevels, setVuLevels] = useState<number[]>([]);
+  const playerRef = useRef<XmAudioPlayer | null>(null);
+  const [toast, setToast] = useState<{ kind: 'info' | 'success' | 'warning' | 'danger'; text: string } | null>(null);
+
+  const getPlayer = useCallback((): XmAudioPlayer | null => {
+    if (playerRef.current) return playerRef.current;
+    try {
+      const mod = parseXmModule(decodeBase64Bytes(IMPLODER_XM_BASE64));
+      const player = new XmAudioPlayer(mod);
+      player.setVolume(musicVolume);
+      player.setRepeatMode(repeatMode);
+      player.onEnded = () => {
+        setMusicEnabled(false);
+        setMusicState('paused');
+        setVuLevels([]);
+        setMusicPos({ order: 0, totalOrders: mod.songLength });
+      };
+      playerRef.current = player;
+      setMusicPos({ order: 0, totalOrders: mod.songLength });
+      return player;
+    } catch {
+      return null;
+    }
+  }, [musicVolume, repeatMode]);
+
+  const seekOrder = useCallback(
+    (delta: number) => {
+      const player = getPlayer();
+      if (!player) return;
+      const nextOrder = player.seekOrder(delta);
+      setMusicPos({ order: nextOrder, totalOrders: player.module.songLength });
+    },
+    [getPlayer],
+  );
+
+  const cycleRepeat = useCallback(() => {
+    setRepeatMode((prev) => {
+      const next: XmRepeatMode = prev === 'song' ? 'pattern' : prev === 'pattern' ? 'off' : 'song';
+      playerRef.current?.setRepeatMode(next);
+      try {
+        window.localStorage.setItem('agy_cm_music_rpt', next);
+      } catch {
+        // ignore storage failures
+      }
+      return next;
+    });
+  }, []);
+
+  const handleVolumeChange = useCallback((vol: number) => {
+    const clamped = Math.max(0, Math.min(1, vol));
+    setMusicVolume(clamped);
+    playerRef.current?.setVolume(clamped);
+    try {
+      window.localStorage.setItem('agy_cm_music_vol', String(clamped));
+    } catch {
+      // ignore storage failures
+    }
+  }, []);
+
+  const toggleMusic = useCallback(async () => {
+    const player = getPlayer();
+    if (!player) return;
+    if (player.isPlaying()) {
+      player.stop();
+      setMusicEnabled(false);
+      setMusicState('paused');
+      setVuLevels([]);
+      try {
+        window.localStorage.setItem('agy_cm_music', 'off');
+      } catch {
+        // ignore
+      }
+      return;
+    }
+    setMusicEnabled(true);
+    try {
+      window.localStorage.setItem('agy_cm_music', 'on');
+    } catch {
+      // ignore
+    }
+    const nextState = await player.start();
+    setMusicState(nextState);
+  }, [getPlayer]);
+
+  useEffect(() => {
+    if (!musicEnabled) {
+      playerRef.current?.stop();
+      setMusicState('paused');
+      return;
+    }
+    const player = getPlayer();
+    if (!player) return;
+    let cancelled = false;
+    void player.start().then((state) => {
+      if (!cancelled) setMusicState(state);
+    });
+
+    const unlock = () => {
+      if (!playerRef.current) return;
+      void playerRef.current.tryResume().then((state) => {
+        if (!cancelled) setMusicState(state);
+      });
+    };
+    window.addEventListener('pointerdown', unlock, { passive: true });
+    window.addEventListener('keydown', unlock, { passive: true });
+    return () => {
+      cancelled = true;
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('keydown', unlock);
+    };
+  }, [getPlayer, musicEnabled]);
+
+  useEffect(() => {
+    if (musicState !== 'playing') return;
+    const timer = window.setInterval(() => {
+      if (playerRef.current) {
+        setVuLevels(playerRef.current.getChannelLevels());
+        const info = playerRef.current.getPositionInfo();
+        setMusicPos((prev) =>
+          prev.order === info.order && prev.totalOrders === info.totalOrders
+            ? prev
+            : { order: info.order, totalOrders: info.totalOrders },
+        );
+      }
+    }, 65);
+    return () => window.clearInterval(timer);
+  }, [musicState]);
+
+  useEffect(() => {
+    return () => {
+      playerRef.current?.dispose();
+      playerRef.current = null;
+    };
+  }, []);
+
+  const updateViewMode = useCallback((mode: 'amiga' | 'original') => {
+    setViewMode(mode);
+    try {
+      window.localStorage.setItem('agy_cm_view_mode', mode);
+    } catch {
+      // ignore storage failures
+    }
+  }, []);
+
+  const toggleCrtFx = useCallback(() => {
+    setCrtFx((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('agy_cm_crt_fx', next ? 'on' : 'off');
+      } catch {
+        // ignore storage failures
+      }
+      return next;
+    });
+  }, []);
+
+  const { app, isConnected, error } = useApp({
+    appInfo: { name: 'Conversation Manager', version: '1.0.0' },
+    capabilities: {},
+    onAppCreated: (createdApp) => {
+      createdApp.ontoolinput = (input) => {
+        const args = (input.arguments ?? {}) as {
+          tab?: TabId;
+          projectId?: string;
+          conversationId?: string;
+        };
+        if (args.tab) setActiveTab(args.tab);
+        if (args.projectId || args.conversationId) {
+          setNavFilter({ projectId: args.projectId, conversationId: args.conversationId });
+        }
+      };
+
+      createdApp.ontoolresult = (result) => {
+        const sc = result.structuredContent as Partial<OpenManagerPayload> | undefined;
+        if (!sc) return;
+        if (sc.selectedProjectId || sc.selectedConversationId) {
+          setNavFilter({
+            projectId: sc.selectedProjectId,
+            conversationId: sc.selectedConversationId,
+          });
+        }
+        if (sc.overview && sc.projects && sc.conversations && sc.vaultOverview) {
+          setPayload(sc as OpenManagerPayload);
+          if (sc.initialTab) setActiveTab(sc.initialTab);
+        } else if (sc.vaultOverview) {
+          setPayload((prev) =>
+            prev ? { ...prev, vaultOverview: sc.vaultOverview as VaultSkillsOverview } : prev,
+          );
+          if (sc.initialTab) setActiveTab(sc.initialTab);
+        } else if (sc.initialTab) {
+          setActiveTab(sc.initialTab);
+        }
+      };
+
+      createdApp.onerror = (err) => {
+        setToast({ kind: 'danger', text: err.message });
+      };
+    },
+  });
+
+  useHostStyles(app, app?.getHostContext());
+  useDocumentTheme();
+
+  const hostCaps = app?.getHostCapabilities();
+  const canUpdateContext = Boolean(hostCaps?.updateModelContext);
+  const canSendMessage = Boolean(hostCaps?.message);
+
+  const callAppTool = useCallback(
+    async <T,>(name: string, args: Record<string, unknown>): Promise<T | null> => {
+      if (!app) throw new Error('MCP App bridge not connected.');
+      const res = await app.callServerTool({ name, arguments: args });
+      return extractStructured<T>(res);
+    },
+    [app],
+  );
+
+  const refreshAll = useCallback(
+    async (opts?: { tab?: TabId; workspacePath?: string }) => {
+      setBusy(true);
+      try {
+        const data = await callAppTool<OpenManagerPayload>('app_refresh_all', {
+          tab: opts?.tab ?? activeTab,
+          workspacePath: opts?.workspacePath ?? payload?.vaultOverview.selectedWorkspace ?? undefined,
+        });
+        if (data) setPayload(data);
+      } catch (err) {
+        setToast({ kind: 'danger', text: (err as Error).message });
+      } finally {
+        setBusy(false);
+      }
+    },
+    [activeTab, callAppTool, payload?.vaultOverview.selectedWorkspace],
+  );
+
+  const handleNavigate = useCallback(
+    (tab: TabId, opts?: { projectId?: string; conversationId?: string }) => {
+      setNavFilter(opts ?? {});
+      setActiveTab(tab);
+    },
+    [],
+  );
+
+  const handleAmigaSelect = useCallback(
+    (action: AmigaMenuAction) => {
+      switch (action) {
+        case 'dashboard':
+          handleNavigate('dashboard');
+          break;
+        case 'all_conversations':
+          handleNavigate('projects', { projectId: 'ALL' });
+          break;
+        case 'projects':
+          handleNavigate('projects');
+          break;
+        case 'vault':
+          handleNavigate('vault');
+          break;
+        case 'artifacts':
+          handleNavigate('artifacts');
+          break;
+        case 'clean_garbage':
+          setShowCleanGarbage(true);
+          break;
+        case 'config':
+          handleNavigate('config');
+          break;
+        case 'sync':
+          void refreshAll();
+          break;
+        case 'toggle_music':
+          void toggleMusic();
+          break;
+        case 'toggle_crt':
+          toggleCrtFx();
+          break;
+        case 'switch_original':
+          updateViewMode('original');
+          break;
+      }
+    },
+    [handleNavigate, refreshAll, toggleCrtFx, toggleMusic, updateViewMode],
+  );
+
+  useEffect(() => {
+    const tabSequence: AmigaMenuAction[] = [
+      'dashboard',
+      'all_conversations',
+      'projects',
+      'vault',
+      'artifacts',
+      'config',
+    ];
+    const currentIdx = (): number => {
+      if (activeTab === 'dashboard') return 0;
+      if (activeTab === 'projects') return navFilter.projectId === 'ALL' ? 1 : 2;
+      if (activeTab === 'vault') return 3;
+      if (activeTab === 'artifacts') return 4;
+      if (activeTab === 'config') return 5;
+      return 0;
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (showCleanGarbage) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      if (
+        tag === 'input' ||
+        tag === 'textarea' ||
+        tag === 'select' ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
+      if (viewMode === 'amiga' && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+        e.preventDefault();
+        const cur = currentIdx();
+        const next =
+          e.key === 'ArrowDown'
+            ? (cur + 1) % tabSequence.length
+            : (cur - 1 + tabSequence.length) % tabSequence.length;
+        handleAmigaSelect(tabSequence[next]);
+      } else if (e.key === 'v' || e.key === 'V') {
+        updateViewMode(viewMode === 'amiga' ? 'original' : 'amiga');
+      } else if (e.key === 'm' || e.key === 'M') {
+        void toggleMusic();
+      } else if (e.key === '[') {
+        seekOrder(-1);
+      } else if (e.key === ']') {
+        seekOrder(1);
+      } else if (e.key === 'r' || e.key === 'R') {
+        cycleRepeat();
+      } else if (viewMode === 'amiga' && (e.key === 'c' || e.key === 'C')) {
+        toggleCrtFx();
+      } else if (viewMode === 'amiga' && (e.key === 'g' || e.key === 'G')) {
+        setShowCleanGarbage(true);
+      } else if (viewMode === 'amiga' && e.key === 'F5') {
+        e.preventDefault();
+        void refreshAll();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    activeTab,
+    cycleRepeat,
+    handleAmigaSelect,
+    navFilter.projectId,
+    refreshAll,
+    seekOrder,
+    showCleanGarbage,
+    toggleCrtFx,
+    toggleMusic,
+    updateViewMode,
+    viewMode,
+  ]);
+
+  if (error) {
+    return (
+      <div className="main-content">
+        <div className="banner danger">Connection error: {error.message}</div>
+      </div>
+    );
+  }
+
+  if (!isConnected || !payload) {
+    return (
+      <div className="main-content">
+        <div className="card">
+          <div className="card-header">
+            <span>Conversation Manager</span>
+            <RefreshCw size={14} />
+          </div>
+          <div className="stat-label">
+            {isConnected ? 'Loading ~/.gemini storage & project inventory...' : 'Connecting to Antigravity host...'}
+          </div>
+          {isConnected && (
+            <button className="btn primary" onClick={() => refreshAll()}>
+              Load Inventory
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  const garbageReport = payload.overview.garbageReport;
+  const garbageCount = garbageReport
+    ? garbageReport.ghostIds.length +
+      garbageReport.deadLocks.length +
+      garbageReport.staleBackups.length +
+      garbageReport.orphanIds.length
+    : 0;
+
+  const mainBody = (
+    <>
+      {toast && (
+        <div className={`banner ${toast.kind}`}>
+          <span>{toast.text}</span>
+          <button className="btn sm" onClick={() => setToast(null)}>
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {activeTab === 'dashboard' && (
+        <DashboardTab
+          overview={payload.overview}
+          canSendMessage={canSendMessage}
+          viewMode={viewMode}
+          onOpenLink={(url) => void openExternalUrl(app, url)}
+          onNavigate={handleNavigate}
+          onOpenCleanGarbage={() => setShowCleanGarbage(true)}
+        />
+      )}
+
+      {activeTab === 'projects' && (
+        <ProjectsTab
+          projects={payload.projects}
+          conversations={payload.conversations}
+          backups={payload.backups ?? []}
+          unregisteredFolders={payload.unregisteredFolders ?? []}
+          projectsRoot={payload.overview.config.projectsRoot}
+          backupRoot={payload.overview.config.backupRoot}
+          lsConnected={payload.overview.lsConnected}
+          canUpdateContext={canUpdateContext}
+          canSendMessage={canSendMessage}
+          initialProjectId={navFilter.projectId}
+          initialConversationId={navFilter.conversationId}
+          busy={busy}
+          garbageCount={garbageCount}
+          onOpenCleanGarbage={() => setShowCleanGarbage(true)}
+            onPreviewTranscript={async (conversationId, offset, query) => {
+              const res = await callAppTool<TranscriptPreviewResult>('app_preview_transcript', {
+                conversationId,
+                offset,
+                limit: 40,
+                query: query || undefined,
+              });
+              if (!res) throw new Error('Empty transcript result');
+              return res;
+            }}
+            onUpdateConversation={async (conversationId, annotations) => {
+              setBusy(true);
+              try {
+                await callAppTool('app_manage_conversation', {
+                  action: 'update',
+                  conversationId,
+                  annotations,
+                });
+                setToast({ kind: 'success', text: 'Conversation updated.' });
+                await refreshAll({ tab: 'projects' });
+              } catch (err) {
+                setToast({ kind: 'danger', text: (err as Error).message });
+              } finally {
+                setBusy(false);
+              }
+            }}
+            onForkConversation={async (params) => {
+              setBusy(true);
+              try {
+                const res = await callAppTool<{ result?: { copiedFiles?: number } }>(
+                  'app_manage_conversation',
+                  {
+                    action: 'fork',
+                    conversationId: params.sourceConversationId,
+                    targetProjectId: params.targetProjectId,
+                    newTitle: params.newTitle,
+                    tags: params.tags,
+                    copyPlansAndScratch: params.copyPlansAndScratch,
+                  },
+                );
+                setToast({
+                  kind: 'success',
+                  text: `Forked conversation into project (${res?.result?.copiedFiles ?? 0} plan/scratch files copied).`,
+                });
+                await refreshAll({ tab: 'projects' });
+              } catch (err) {
+                setToast({ kind: 'danger', text: (err as Error).message });
+              } finally {
+                setBusy(false);
+              }
+            }}
+            onDeleteConversation={async (conversationId, confirmId, createBackupFirst) => {
+              setBusy(true);
+              try {
+                const res = await callAppTool<{
+                  result?: { mode?: string; note?: string };
+                  backupRecord?: { archivePath?: string } | null;
+                }>('app_manage_conversation', {
+                  action: 'delete',
+                  conversationId,
+                  confirmId,
+                  createBackupFirst,
+                });
+                const backedUp = res?.backupRecord?.archivePath
+                  ? ` Backup saved to ${res.backupRecord.archivePath}.`
+                  : '';
+                const isLocal = res?.result?.mode === 'local_delete';
+                setToast({
+                  kind: isLocal ? 'warning' : 'success',
+                  text: isLocal
+                    ? `Deleted local files for ${conversationId}.${backedUp} Note: Antigravity's running cache may restore an empty ghost entry on restart unless deleted via Side Panel (+) chat or Antigravity's sidebar.`
+                    : `Deleted conversation ${conversationId}.${backedUp}`,
+                });
+              } catch (err) {
+                setToast({ kind: 'danger', text: (err as Error).message });
+              } finally {
+                await refreshAll({ tab: 'projects' });
+              }
+            }}
+            onCreateProject={async (params) => {
+              setBusy(true);
+              try {
+                const res = await callAppTool<{ createdProject?: ProjectSummary }>('create_project', params);
+                if (res?.createdProject?.id) {
+                  setNavFilter({ projectId: res.createdProject.id });
+                }
+                setToast({
+                  kind: 'success',
+                  text: `Created project "${params.name}" at ${res?.createdProject?.workspacePaths?.[0] || params.folderPath}.`,
+                });
+              } catch (err) {
+                setToast({ kind: 'danger', text: (err as Error).message });
+              } finally {
+                await refreshAll({ tab: 'projects' });
+              }
+            }}
+            onMoveConversation={async (params) => {
+              setBusy(true);
+              try {
+                await callAppTool('move_conversation_to_project', params);
+                setNavFilter({ projectId: params.targetProjectId });
+                setToast({
+                  kind: 'success',
+                  text: `Moved conversation into target project (${params.mode}).`,
+                });
+              } catch (err) {
+                setToast({ kind: 'danger', text: (err as Error).message });
+              } finally {
+                await refreshAll({ tab: 'projects' });
+              }
+            }}
+            onMigrateProject={async (params) => {
+              setBusy(true);
+              try {
+                const res = await callAppTool<{
+                  migrationResult?: { cleanupWarning?: string | null };
+                }>('migrate_project_folder', params);
+                setNavFilter({ projectId: params.projectId });
+                const warn = res?.migrationResult?.cleanupWarning;
+                setToast({
+                  kind: warn ? 'warning' : 'success',
+                  text: warn
+                    ? `Migrated project folder to ${params.targetFolderPath}. Note: ${warn}`
+                    : `Migrated project folder to ${params.targetFolderPath} (${params.sourceMode}).`,
+                });
+              } catch (err) {
+                setToast({ kind: 'danger', text: (err as Error).message });
+              } finally {
+                await refreshAll({ tab: 'projects' });
+              }
+            }}
+            onRenameUpdateProject={async (params) => {
+              setBusy(true);
+              try {
+                const res = await callAppTool<{
+                  migrationResult?: { cleanupWarning?: string | null };
+                }>('rename_update_project', params);
+                setNavFilter({ projectId: params.projectId });
+                const warn = res?.migrationResult?.cleanupWarning;
+                setToast({
+                  kind: warn ? 'warning' : 'success',
+                  text: warn
+                    ? `Updated "${params.name || params.projectId}" & migrated folder. Note: ${warn}`
+                    : `Updated project "${params.name || params.projectId}"${params.targetFolderPath ? ` → ${params.targetFolderPath}` : ''}.`,
+                });
+              } catch (err) {
+                setToast({ kind: 'danger', text: (err as Error).message });
+              } finally {
+                await refreshAll({ tab: 'projects' });
+              }
+            }}
+            onDeleteProject={async (params) => {
+              setBusy(true);
+              try {
+                await callAppTool('app_delete_project', params);
+                setNavFilter({ projectId: 'ALL' });
+                setToast({
+                  kind: 'success',
+                  text: `Deleted project "${params.confirmName}"${params.deleteFolderFromDisk ? ' and its workspace folder' : ' (folder kept on disk)'}.`,
+                });
+              } catch (err) {
+                setToast({ kind: 'danger', text: (err as Error).message });
+              } finally {
+                await refreshAll({ tab: 'projects' });
+              }
+            }}
+            onOpenConfig={() => setActiveTab('config')}
+            onBackupConversation={async (params) => {
+              setBusy(true);
+              try {
+                const res = await callAppTool<{ backupRecord?: BackupRecord }>(
+                  'backup_storage_item',
+                  {
+                    kind: 'conversation',
+                    targetId: params.conversationId,
+                    format: params.format,
+                    outputDir: params.outputDir,
+                  },
+                );
+                setToast({
+                  kind: 'success',
+                  text: `Backup saved: ${res?.backupRecord?.archivePath || 'complete'}`,
+                });
+                await refreshAll({ tab: 'projects' });
+              } catch (err) {
+                setToast({ kind: 'danger', text: (err as Error).message });
+              } finally {
+                setBusy(false);
+              }
+            }}
+            onBackupProject={async (params) => {
+              setBusy(true);
+              try {
+                const res = await callAppTool<{ backupRecord?: BackupRecord }>(
+                  'backup_storage_item',
+                  {
+                    kind: 'project',
+                    targetId: params.projectId,
+                    format: params.format,
+                    includeWorkspace: params.includeWorkspace,
+                    excludeHeavyBuildDirs: params.excludeHeavyBuildDirs,
+                    outputDir: params.outputDir,
+                  },
+                );
+                setToast({
+                  kind: 'success',
+                  text: `Project backup saved: ${res?.backupRecord?.archivePath || 'complete'}`,
+                });
+                await refreshAll({ tab: 'projects' });
+              } catch (err) {
+                setToast({ kind: 'danger', text: (err as Error).message });
+              } finally {
+                setBusy(false);
+              }
+            }}
+            onRequestLiveDeleteViaChat={
+              canSendMessage
+                ? async (conv: ConversationEntry, createBackupFirst: boolean) => {
+                    if (!app) return;
+                    setBusy(true);
+                    try {
+                      if (createBackupFirst) {
+                        await callAppTool('backup_storage_item', {
+                          kind: 'conversation',
+                          targetId: conv.id,
+                          format: 'zip',
+                        });
+                      }
+                      const sendRes = await app.sendMessage({
+                        role: 'user',
+                        content: [
+                          {
+                            type: 'text',
+                            text: `Permanently delete conversation ${conv.id} ("${conv.title}") using ConversationService/DeleteConversation so it is removed from Antigravity's memory, proto summary cache, SQLite, and disk.`,
+                          },
+                        ],
+                      });
+                      if (sendRes.isError) {
+                        setToast({
+                          kind: 'danger',
+                          text: 'Host rejected chat message for live conversation deletion.',
+                        });
+                      } else {
+                        setToast({
+                          kind: 'success',
+                          text: `Sent live DeleteConversation request to chat agent for "${conv.title}".`,
+                        });
+                      }
+                    } catch (err) {
+                      setToast({ kind: 'danger', text: (err as Error).message });
+                    } finally {
+                      setBusy(false);
+                    }
+                  }
+                : undefined
+            }
+            onBulkDeleteConversations={async (conversationIds, confirmPhrase, createBackupFirst) => {
+              setBusy(true);
+              try {
+                const res = await callAppTool<{
+                  result?: {
+                    mode?: string;
+                    deletedIds?: string[];
+                    skippedRunning?: string[];
+                    errors?: Array<{ id: string; error: string }>;
+                  };
+                  backupRecords?: unknown[];
+                }>('app_bulk_conversations', {
+                  action: 'delete',
+                  conversationIds,
+                  confirmPhrase,
+                  createBackupFirst,
+                });
+                const delCount = res?.result?.deletedIds?.length ?? 0;
+                const skipCount = res?.result?.skippedRunning?.length ?? 0;
+                const errCount = res?.result?.errors?.length ?? 0;
+                const bakCount = res?.backupRecords?.length ?? 0;
+                const isLocal = res?.result?.mode === 'local_delete';
+                setToast({
+                  kind: errCount > 0 || skipCount > 0 || isLocal ? 'warning' : 'success',
+                  text: `Bulk deleted ${delCount} conversation(s)${bakCount ? ` (${bakCount} .zip backups saved)` : ''}${skipCount ? `, skipped ${skipCount} running` : ''}${errCount ? `, ${errCount} error(s)` : ''}.${isLocal ? " Note: Antigravity's running cache may restore empty ghosts on restart unless deleted via Side Panel (+) chat." : ''}`,
+                });
+              } catch (err) {
+                setToast({ kind: 'danger', text: (err as Error).message });
+              } finally {
+                await refreshAll({ tab: 'projects' });
+              }
+            }}
+            onBulkMoveConversations={async (params) => {
+              setBusy(true);
+              try {
+                const res = await callAppTool<{
+                  movedIds?: string[];
+                  errors?: Array<{ id: string; error: string }>;
+                }>('app_bulk_conversations', {
+                  action: 'move',
+                  ...params,
+                });
+                setNavFilter({ projectId: params.targetProjectId });
+                const movedCount = res?.movedIds?.length ?? 0;
+                const errCount = res?.errors?.length ?? 0;
+                setToast({
+                  kind: errCount > 0 ? 'warning' : 'success',
+                  text: `Bulk moved ${movedCount} conversation(s) into target project${errCount ? ` (${errCount} failed)` : ''}.`,
+                });
+              } catch (err) {
+                setToast({ kind: 'danger', text: (err as Error).message });
+              } finally {
+                await refreshAll({ tab: 'projects' });
+              }
+            }}
+            onBulkBackupConversations={async (params) => {
+              setBusy(true);
+              try {
+                const res = await callAppTool<{
+                  records?: unknown[];
+                  errors?: Array<{ id: string; error: string }>;
+                }>('app_bulk_conversations', {
+                  action: 'backup',
+                  ...params,
+                });
+                const okCount = res?.records?.length ?? 0;
+                const errCount = res?.errors?.length ?? 0;
+                setToast({
+                  kind: errCount > 0 ? 'warning' : 'success',
+                  text: `Created ${okCount} compressed backup(s)${errCount ? ` (${errCount} failed)` : ''}.`,
+                });
+              } catch (err) {
+                setToast({ kind: 'danger', text: (err as Error).message });
+              } finally {
+                await refreshAll({ tab: 'projects' });
+              }
+            }}
+            onRequestBulkLiveDeleteViaChat={
+              canSendMessage
+                ? async (convs, createBackupFirst) => {
+                    if (!app || convs.length === 0) return;
+                    setBusy(true);
+                    try {
+                      if (createBackupFirst) {
+                        await callAppTool('app_bulk_conversations', {
+                          action: 'backup',
+                          conversationIds: convs.map((c) => c.id),
+                          format: 'zip',
+                        });
+                      }
+                      const listLines = convs
+                        .map((c) => `- ${c.id} ("${c.title}")`)
+                        .join('\n');
+                      const sendRes = await app.sendMessage({
+                        role: 'user',
+                        content: [
+                          {
+                            type: 'text',
+                            text: `Permanently delete these ${convs.length} conversations using ConversationService/DeleteConversation so they are removed from Antigravity's memory, proto summary cache, SQLite, and disk:\n${listLines}`,
+                          },
+                        ],
+                      });
+                      if (sendRes.isError) {
+                        setToast({
+                          kind: 'danger',
+                          text: 'Host rejected chat message for bulk live deletion.',
+                        });
+                      } else {
+                        setToast({
+                          kind: 'success',
+                          text: `Sent bulk live DeleteConversation request to chat agent for ${convs.length} conversation(s).`,
+                        });
+                      }
+                    } catch (err) {
+                      setToast({ kind: 'danger', text: (err as Error).message });
+                    } finally {
+                      setBusy(false);
+                    }
+                  }
+                : undefined
+            }
+            onRequestLiveMoveViaChat={
+              canSendMessage
+                ? async (params: {
+                    convs: ConversationEntry[];
+                    targetProject: ProjectSummary;
+                    copyPlansAndScratch: boolean;
+                    archiveOriginal: boolean;
+                    deleteOriginal: boolean;
+                  }) => {
+                    if (!app || params.convs.length === 0) return;
+                    setBusy(true);
+                    try {
+                      const listLines = params.convs
+                        .map((c) => `- ${c.id} ("${c.title}")`)
+                        .join('\n');
+                      const origAction = params.deleteOriginal
+                        ? 'permanently delete the original conversation using ConversationService/DeleteConversation'
+                        : params.archiveOriginal
+                          ? 'archive the original conversation using ConversationService/UpdateConversation {"annotations":{"archived":true}}'
+                          : 'leave the original conversation untouched';
+                      const copyNote = params.copyPlansAndScratch
+                        ? 'recursively copy brain/<oldId>/** (excluding .system_generated) and browser_recordings/<oldId>/** to the new conversation ID'
+                        : 'skip copying brain/ or recordings folders';
+                      const sendRes = await app.sendMessage({
+                        role: 'user',
+                        content: [
+                          {
+                            type: 'text',
+                            text: `Safe Re-home these ${params.convs.length} conversation(s) into project "${params.targetProject.name}" (${params.targetProject.id}):\n${listLines}\n\nFor each conversation:\n1. Inspect its title/tags and recent transcript context, then call ConversationService/CreateConversation with projectId "${params.targetProject.id}".\n2. ${copyNote}.\n3. Then ${origAction}.`,
+                          },
+                        ],
+                      });
+                      if (sendRes.isError) {
+                        setToast({
+                          kind: 'danger',
+                          text: 'Host rejected chat message for live conversation move.',
+                        });
+                      } else {
+                        setToast({
+                          kind: 'success',
+                          text: `Sent live Safe Re-home request to chat agent for ${params.convs.length} conversation(s) → "${params.targetProject.name}".`,
+                        });
+                      }
+                    } catch (err) {
+                      setToast({ kind: 'danger', text: (err as Error).message });
+                    } finally {
+                      setBusy(false);
+                    }
+                  }
+                : undefined
+            }
+            onAttachContextToChat={
+              canUpdateContext
+                ? async (conv: ConversationEntry) => {
+                    if (!app) return;
+                    await app.updateModelContext({
+                      content: [
+                        {
+                          type: 'text',
+                          text: `Referenced Conversation: ${conv.title} (${conv.id})\nProject: ${conv.projectName} (${conv.workspacePath || conv.projectId})\nBrain Path: ${conv.brainPath || 'none'}`,
+                        },
+                      ],
+                    });
+                    setToast({
+                      kind: 'info',
+                      text: `Attached "${conv.title}" context pill to your next chat message.`,
+                    });
+                  }
+                : undefined
+            }
+            onJumpToArtifacts={(conversationId, projectId) =>
+              handleNavigate('artifacts', { conversationId, projectId })
+            }
+          />
+        )}
+
+        {activeTab === 'vault' && (
+          <VaultTab
+            vaultOverview={payload.vaultOverview}
+            projects={payload.projects}
+            busy={busy}
+            onOpenConfig={() => setActiveTab('config')}
+            onSelectWorkspace={async (workspacePath) => {
+              await refreshAll({ tab: 'vault', workspacePath });
+            }}
+            onLinkSkill={async (skillName, scope, workspacePath) => {
+              setBusy(true);
+              try {
+                await callAppTool('app_manage_vault_skills', {
+                  action: 'link',
+                  skillName,
+                  scope,
+                  workspacePath,
+                });
+                setToast({ kind: 'success', text: `Linked "${skillName}" (${scope}) via NTFS junction.` });
+                await refreshAll({ tab: 'vault', workspacePath });
+              } catch (err) {
+                setToast({ kind: 'danger', text: (err as Error).message });
+              } finally {
+                setBusy(false);
+              }
+            }}
+            onUnlinkSkill={async (skillName, scope, workspacePath) => {
+              setBusy(true);
+              try {
+                await callAppTool('app_manage_vault_skills', {
+                  action: 'unlink',
+                  skillName,
+                  scope,
+                  workspacePath,
+                });
+                setToast({ kind: 'success', text: `Unlinked "${skillName}" (${scope}).` });
+                await refreshAll({ tab: 'vault', workspacePath });
+              } catch (err) {
+                setToast({ kind: 'danger', text: (err as Error).message });
+              } finally {
+                setBusy(false);
+              }
+            }}
+            onAdoptLocalSkill={async (skillName) => {
+              setBusy(true);
+              try {
+                await callAppTool('app_manage_vault_skills', {
+                  action: 'adopt',
+                  skillName,
+                });
+                setToast({
+                  kind: 'success',
+                  text: `Adopted "${skillName}" into HDD Vault and replaced local folder with NTFS junction.`,
+                });
+                await refreshAll({ tab: 'vault' });
+              } catch (err) {
+                setToast({ kind: 'danger', text: (err as Error).message });
+              } finally {
+                setBusy(false);
+              }
+            }}
+            onCreateSkill={async (skillName, description) => {
+              setBusy(true);
+              try {
+                await callAppTool('app_manage_vault_skills', {
+                  action: 'create',
+                  skillName,
+                  description,
+                });
+                setToast({ kind: 'success', text: `Created skill scaffold "${skillName}" in HDD Vault.` });
+                await refreshAll({ tab: 'vault' });
+              } catch (err) {
+                setToast({ kind: 'danger', text: (err as Error).message });
+              } finally {
+                setBusy(false);
+              }
+            }}
+            onOpenSkillFile={async (filePath) => {
+              const res = await openFileInAuxPane(app, filePath);
+              if (!res.ok) {
+                setToast({ kind: 'info', text: `${res.message} Path: ${filePath}` });
+              }
+            }}
+          />
+        )}
+
+        {activeTab === 'artifacts' && (
+          <ArtifactsTab
+            artifacts={payload.artifacts}
+            manifest={payload.archiveManifest}
+            projects={payload.projects}
+            defaultMode={payload.overview.config.defaultArchiveMode}
+            initialProjectId={navFilter.projectId}
+            initialConversationId={navFilter.conversationId}
+            busy={busy}
+            onArchiveSelected={async (artifactIds, mode: ArchiveMode, allowActive) => {
+              setBusy(true);
+              try {
+                const res = await callAppTool<{
+                  actionResult?: { archived?: unknown[]; warnings?: string[] };
+                }>('app_scan_artifacts', {
+                  action: 'archive_selected',
+                  artifactIds,
+                  mode,
+                  allowActiveConversation: allowActive,
+                });
+                const count = res?.actionResult?.archived?.length ?? 0;
+                const warns = res?.actionResult?.warnings ?? [];
+                setToast({
+                  kind: warns.length > 0 ? 'warning' : 'success',
+                  text: `Archived ${count} artifact(s) to HDD Vault.${warns.length ? ` Warnings: ${warns[0]}` : ''}`,
+                });
+                await refreshAll({ tab: 'artifacts' });
+              } catch (err) {
+                setToast({ kind: 'danger', text: (err as Error).message });
+              } finally {
+                setBusy(false);
+              }
+            }}
+            onRestoreRecord={async (recordId) => {
+              setBusy(true);
+              try {
+                await callAppTool('app_scan_artifacts', {
+                  action: 'restore',
+                  recordId,
+                });
+                setToast({ kind: 'success', text: 'Artifact restored from HDD Vault.' });
+                await refreshAll({ tab: 'artifacts' });
+              } catch (err) {
+                setToast({ kind: 'danger', text: (err as Error).message });
+              } finally {
+                setBusy(false);
+              }
+            }}
+            onOpenFile={async (filePath) => {
+              const res = await openFileInAuxPane(app, filePath);
+              if (!res.ok) {
+                setToast({ kind: 'info', text: `${res.message} Path: ${filePath}` });
+              }
+            }}
+          />
+        )}
+        {activeTab === 'config' && (
+          <ConfigTab
+            overview={payload.overview}
+            busy={busy}
+            canSendMessage={canSendMessage}
+            viewMode={viewMode}
+            crtFx={crtFx}
+            musicState={musicState}
+            musicVolume={musicVolume}
+            repeatMode={repeatMode}
+            musicOrder={musicPos.order}
+            musicTotalOrders={musicPos.totalOrders}
+            onChangeViewMode={updateViewMode}
+            onToggleCrtFx={toggleCrtFx}
+            onToggleMusic={() => void toggleMusic()}
+            onSeekOrder={seekOrder}
+            onCycleRepeat={cycleRepeat}
+            onChangeMusicVolume={handleVolumeChange}
+            onOpenLink={(url) => void openExternalUrl(app, url)}
+            onSaveConfig={async (patch) => {
+              setBusy(true);
+              try {
+                await callAppTool('app_manage_config', {
+                  action: 'save',
+                  ...patch,
+                });
+                setToast({ kind: 'success', text: 'Configuration saved.' });
+              } catch (err) {
+                setToast({ kind: 'danger', text: (err as Error).message });
+              } finally {
+                await refreshAll({ tab: 'config' });
+              }
+            }}
+            onResetPreset={async (preset) => {
+              setBusy(true);
+              try {
+                await callAppTool('app_manage_config', {
+                  action: preset === 'generic' ? 'reset_generic' : 'reset_autodetect',
+                });
+                setToast({
+                  kind: 'success',
+                  text:
+                    preset === 'generic'
+                      ? 'Applied generic portable directory defaults.'
+                      : 'Applied auto-detected machine directory defaults.',
+                });
+              } catch (err) {
+                setToast({ kind: 'danger', text: (err as Error).message });
+              } finally {
+                await refreshAll({ tab: 'config' });
+              }
+            }}
+            onEnsureDir={async (dirPath) => {
+              setBusy(true);
+              try {
+                const res = await callAppTool<{ createdPath?: string }>('app_manage_config', {
+                  action: 'ensure_dir',
+                  ensureDirPath: dirPath,
+                });
+                setToast({
+                  kind: 'success',
+                  text: `Directory ready: ${res?.createdPath || dirPath}`,
+                });
+              } catch (err) {
+                setToast({ kind: 'danger', text: (err as Error).message });
+              } finally {
+                await refreshAll({ tab: 'config' });
+              }
+            }}
+            onSetLsSession={async (lsAddress, lsCsrfToken) => {
+              setBusy(true);
+              try {
+                const res = await callAppTool<{ lsInfo?: { connected?: boolean; message?: string } }>(
+                  'app_manage_config',
+                  {
+                    action: 'set_ls_session',
+                    lsAddress,
+                    lsCsrfToken,
+                  },
+                );
+                setToast({
+                  kind: res?.lsInfo?.connected ? 'success' : 'info',
+                  text: res?.lsInfo?.message || 'Session LS override updated.',
+                });
+              } catch (err) {
+                setToast({ kind: 'danger', text: (err as Error).message });
+              } finally {
+                await refreshAll({ tab: 'config' });
+              }
+            }}
+          />
+        )}
+    </>
+  );
+
+  const cleanModalEl = showCleanGarbage && payload.overview.garbageReport && (
+    <CleanGarbageModal
+      report={payload.overview.garbageReport}
+      lsConnected={payload.overview.lsConnected}
+      busy={busy}
+      onClose={() => setShowCleanGarbage(false)}
+      onClean={async (opts) => {
+        setBusy(true);
+        try {
+          const res = await callAppTool<CleanGarbageResult>('clean_garbage', {
+            dryRun: false,
+            ...opts,
+          });
+          const parts: string[] = [];
+          if (res?.removedGhostIds?.length) parts.push(`${res.removedGhostIds.length} ghosts`);
+          if (res?.protoCacheEntriesRemoved) parts.push(`${res.protoCacheEntriesRemoved} proto entries`);
+          if (res?.removedLocks) parts.push(`${res.removedLocks} dead locks`);
+          if (res?.removedBackups) parts.push(`${res.removedBackups} stale backups`);
+          if (res?.removedOrphans?.length) parts.push(`${res.removedOrphans.length} orphan folders`);
+          setShowCleanGarbage(false);
+          setToast({
+            kind: 'success',
+            text:
+              parts.length > 0
+                ? `Cleaned ${parts.join(', ')}.`
+                : 'No matching garbage items required cleanup.',
+          });
+          await refreshAll();
+        } catch (err) {
+          setToast({ kind: 'danger', text: (err as Error).message });
+        } finally {
+          setBusy(false);
+        }
+      }}
+    />
+  );
+
+  if (viewMode === 'amiga') {
+    const activeLabel =
+      activeTab === 'projects' && navFilter.projectId === 'ALL'
+        ? 'ALL CONVERSATIONS'
+        : activeTab.toUpperCase();
+
+    return (
+      <div className="app-shell theme-amiga amiga-shell">
+        {crtFx && <div className="amiga-crt" />}
+        <div className="amiga-grid">
+          <AmigaMenuRail
+            activeTab={activeTab}
+            allConversationsSelected={navFilter.projectId === 'ALL'}
+            projectCount={payload.overview.projectCount}
+            garbageCount={garbageCount}
+            crtFx={crtFx}
+            musicState={musicState}
+            musicVolume={musicVolume}
+            repeatMode={repeatMode}
+            musicOrder={musicPos.order}
+            musicTotalOrders={musicPos.totalOrders}
+            channelLevels={vuLevels}
+            onChangeVolume={handleVolumeChange}
+            onSeekOrder={seekOrder}
+            onCycleRepeat={cycleRepeat}
+            lsConnected={payload.overview.lsConnected}
+            vaultRoot={payload.overview.config.vaultRoot}
+            busy={busy}
+            onSelect={handleAmigaSelect}
+          />
+          <div className="amiga-right">
+            <AmigaHeroBanner
+              activeLabel={activeLabel}
+              showFullHero={activeTab === 'dashboard'}
+              conversationCount={payload.overview.conversationCount}
+              trackedBytes={payload.overview.totalGeminiTrackedBytes}
+              garbageCount={garbageCount}
+            />
+            <main className="amiga-panel amiga-workspace">{mainBody}</main>
+          </div>
+        </div>
+        <footer className="amiga-footer">
+          <span><kbd className="amiga-kbd">UP/DN</kbd> NAVIGATE</span>
+          <span><kbd className="amiga-kbd">G</kbd> CLEAN GARBAGE</span>
+          <span><kbd className="amiga-kbd">C</kbd> CRT FX</span>
+          <span><kbd className="amiga-kbd">M</kbd> XM</span>
+          <span><kbd className="amiga-kbd">[ / ]</kbd> REW/FF</span>
+          <span><kbd className="amiga-kbd">R</kbd> RPT</span>
+          <span><kbd className="amiga-kbd">F5</kbd> SYNC</span>
+          <span><kbd className="amiga-kbd">V</kbd> ORIGINAL VIEW</span>
+          <a
+            href={GITHUB_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            style={{ marginLeft: 'auto', color: '#fde68a', textDecoration: 'underline' }}
+            onClick={(e) => {
+              e.preventDefault();
+              void openExternalUrl(app, GITHUB_URL);
+            }}
+          >
+            {GITHUB_URL}
+          </a>
+        </footer>
+        {cleanModalEl}
+      </div>
+    );
+  }
+
+  return (
+    <div className="app-shell">
+      <header className="topbar">
+        <div className="brand">
+          <HardDrive size={16} />
+          <div>
+            <div>Conversation Manager</div>
+            <div className="brand-sub mono">{payload.overview.config.vaultRoot}</div>
+          </div>
+        </div>
+
+        <nav className="nav-tabs">
+          <button
+            className={`nav-tab ${activeTab === 'dashboard' ? 'active' : ''}`}
+            onClick={() => setActiveTab('dashboard')}
+          >
+            <LayoutDashboard size={14} /> Dashboard
+          </button>
+          <button
+            className={`nav-tab ${activeTab === 'projects' ? 'active' : ''}`}
+            onClick={() => setActiveTab('projects')}
+          >
+            <FolderKanban size={14} /> Projects
+          </button>
+          <button
+            className={`nav-tab ${activeTab === 'vault' ? 'active' : ''}`}
+            onClick={() => setActiveTab('vault')}
+          >
+            <HardDrive size={14} /> HDD Vault
+          </button>
+          <button
+            className={`nav-tab ${activeTab === 'artifacts' ? 'active' : ''}`}
+            onClick={() => setActiveTab('artifacts')}
+          >
+            <Archive size={14} /> Artifacts
+          </button>
+          <button
+            className={`nav-tab ${activeTab === 'config' ? 'active' : ''}`}
+            onClick={() => setActiveTab('config')}
+          >
+            <Settings size={14} /> Config
+          </button>
+        </nav>
+
+        <div className="topbar-actions">
+          <a
+            href={GITHUB_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="btn sm"
+            onClick={(e) => {
+              e.preventDefault();
+              void openExternalUrl(app, GITHUB_URL);
+            }}
+          >
+            GitHub
+          </a>
+          <button className="btn sm" onClick={() => seekOrder(-1)} title="Rewind pattern ([)">
+            &laquo;
+          </button>
+          <button
+            className={`btn sm ${musicState === 'playing' ? 'primary' : ''}`}
+            onClick={() => void toggleMusic()}
+            title="Toggle imploder.xm chiptune (M)"
+          >
+            XM: {musicState === 'playing' ? 'ON' : 'OFF'}
+          </button>
+          <button className="btn sm" onClick={() => seekOrder(1)} title="Fast forward pattern (])">
+            &raquo;
+          </button>
+          <button className="btn sm" onClick={cycleRepeat} title="Cycle repeat SONG/PATTERN/OFF (R)">
+            RPT:{repeatMode === 'song' ? 'SNG' : repeatMode === 'pattern' ? 'PAT' : 'OFF'}
+          </button>
+          <button className="btn sm primary" onClick={() => updateViewMode('amiga')}>
+            Amiga Edition
+          </button>
+          <button className="btn sm" disabled={busy} onClick={() => refreshAll()}>
+            <RefreshCw size={12} /> {busy ? 'Syncing...' : 'Refresh'}
+          </button>
+        </div>
+      </header>
+
+      <main className="main-content">{mainBody}</main>
+      {cleanModalEl}
+    </div>
+  );
+};

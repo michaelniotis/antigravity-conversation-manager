@@ -1,2 +1,149 @@
-# antigravity-conversation-manager
-Organize your Antigravity Conversations
+# Antigravity Conversation Manager
+
+An MCP App plugin for **Google Antigravity** to inspect, organize, migrate, back up, and clean Antigravity projects, conversations, transcripts, skill junctions, and heavy workspace artifacts — with a rich visual UI inside Antigravity and structured tools for the agent.
+
+> **Repository:** <https://github.com/michaelniotis/antigravity-conversation-manager>  
+> **Author:** [Michael Niotis](https://github.com/michaelniotis)  
+> **License:** [GNU GPLv3](LICENSE)
+
+---
+
+## Core Capabilities
+
+- **Storage Dashboard & Disk Analytics**
+  - Scans Antigravity directories under `~/.gemini` (`brain/`, `recordings/`, `conversations/`, `annotations/`, `antigravity-cli/`, custom tracked directories) and host drives to identify storage hogs and largest conversations.
+- **Project & Conversation Management (Multi-DB SQLite + Binary Protobuf)**
+  - Lists and merges GUI (`antigravity`), CLI (`antigravity-cli`), unregistered workspace folders, and orphan `brain/` directories.
+  - Losslessly moves or rebinds conversations across projects (including from `Outside of Project`) by updating `project_id`, `workspace_uris`, binary `raw_summary` blobs across both GUI and CLI `conversation_summaries.db`, and per-conversation `trajectory_metadata_blob` inside `conversations/<uuid>.db` with transactional WAL checkpoints (`PRAGMA wal_checkpoint(TRUNCATE)`) and rotated `.bak-*` backups.
+  - Supports **Fork as New Chat**, batch/bulk moves, bulk deletions with confirmation phrases (`DELETE <N>`), title/tag editing, pinning, archiving, and opening live Antigravity sidebar actions when available.
+- **Clean Garbage Engine (`clean_garbage`)**
+  - Detects and purges `0 B` dead subagent/ghost stubs from SQLite and `~/.gemini/antigravity/agyhub_summaries_proto.pb`, stale `presence/*.lock` files, rotated `.db.bak-*` snapshots beyond the newest `3`, and (optionally) orphan `brain/` folders.
+  - Hides `0 B` stub entries from default conversation lists behind a **Show Garbage** toggle.
+- **Project Folder Migration & Compressed Backups**
+  - Migrates entire project workspace folders cleanly (including cross-drive copies with read-only attribute handling), optionally leaves a junction (`leave_junction`) or deletes source (`delete_source`), or rebinds an existing project JSON when a folder moved manually.
+  - Creates inspectable `.zip` and `.tar.gz` backups for individual conversations or entire projects and supports restore/deletion from backup history.
+- **HDD Skill Vault & Heavy Artifact Offloading**
+  - Links/unlinks skills between a configurable Vault root and global/workspace `.gemini/skills` directories via Windows NTFS junctions (`mklink /J`) while protecting local non-junction skills.
+  - Archives oversized media/artifact folders from `brain/` or `recordings/` into the Vault with SHA checksum tracking and one-click restore.
+- **Offline Transcript Preview**
+  - Reads and searches paginated `transcript.jsonl` steps and opens referenced artifacts inside Antigravity.
+
+---
+
+## Installation
+
+### Option A: Quick Install from GitHub Release (No Build Required)
+
+1. Verify **Node.js `22.5+`** is installed on your machine and available on `PATH` (required for built-in `node:sqlite`).
+2. Download **`conversation-manager-bundle.zip`** from the [v1.0.0 Release](https://github.com/michaelniotis/antigravity-conversation-manager/releases/tag/v1.0.0).
+   - The portable zip contains just **4 self-contained files** (`plugin.json`, `mcp_config.json`, `server.mjs` with all dependencies & gzipped UI embedded, and `assets/logo.svg`). No `npm install` or `node_modules` is required.
+3. Extract directly into your Antigravity global plugins directory (`plugin.json` must sit directly inside `conversation-manager/`, not nested in an extra folder):
+
+   **Windows (PowerShell):**
+   ```powershell
+   $dest = "$env:USERPROFILE\.gemini\config\plugins\conversation-manager"
+   New-Item -ItemType Directory -Force -Path $dest | Out-Null
+   tar -xf "conversation-manager-bundle.zip" -C $dest
+   ```
+
+   **macOS / Linux:**
+   ```bash
+   mkdir -p ~/.gemini/config/plugins/conversation-manager
+   unzip -o conversation-manager-bundle.zip -d ~/.gemini/config/plugins/conversation-manager
+   ```
+
+4. Restart **Antigravity** (or reload plugins in **Customizations -> Plugins**).
+
+### Option B: Build & Deploy from Source
+
+```bash
+git clone https://github.com/michaelniotis/antigravity-conversation-manager.git
+cd antigravity-conversation-manager
+npm install
+npm run deploy
+```
+
+- `npm run deploy` compiles the UI (`vite` single-file build) and server (`esbuild` minified `dist/server.mjs` embedding the gzipped UI), then writes the 4 plugin files cleanly to `~/.gemini/config/plugins/conversation-manager`.
+- `npm run package` additionally outputs a distributable zip archive at `dist/conversation-manager-bundle.zip`.
+
+---
+
+## First-Run Configuration
+
+Open **Conversation Manager** inside Antigravity and go to the **Config** tab to verify or customize:
+
+- **Vault Root** — storage root for linked skills and archived artifacts (auto-detected defaults such as `D:\AntigravityVault` or `~/AntigravityVault`).
+- **Projects Root** — base directory used when creating, scanning unregistered folders, or migrating workspace folders.
+- **Backup Root** — destination directory for `.zip` and `.tar.gz` conversation/project backups.
+- **Custom Tracked Directories** — extra storage, archive, backup, or workspace paths included in dashboard metrics.
+- **Session LS Override** *(optional)* — temporary runtime `ANTIGRAVITY_LS_ADDRESS` & CSRF override for triggering live Language Server sidebar refreshes; all core SQLite, protobuf, backup, transcript, junction, and garbage cleanup features work fully offline.
+
+Plugin state is persisted separately in `${PLUGIN_DATA}` (`--data-dir=${PLUGIN_DATA}` passed by `mcp_config.json`).
+
+---
+
+## MCP Tools Reference (21 Tools)
+
+### Model & App Tools (11)
+
+| Tool | Purpose |
+| :--- | :--- |
+| `open_storage_manager` | Open the interactive Conversation Manager UI focused on a chosen tab/project/conversation |
+| `scan_storage_overview` | Return full `~/.gemini` storage metrics, directory breakdown, drive space, and garbage report |
+| `list_projects_conversations` | List projects, unregistered workspace folders, conversations, and orphan `brain/` directories |
+| `link_vault_skill` | Link or unlink a Vault skill to global or workspace `.gemini/skills` via junction |
+| `archive_artifacts` | Archive heavy conversation artifacts to the Vault or restore archived artifacts |
+| `create_project` | Create a workspace folder (optional) and register a new project in `~/.gemini/config/projects/` |
+| `move_conversation_to_project` | Rebind a conversation across SQLite DBs + protobuf `raw_summary` & trajectory DBs (or fork docs) |
+| `migrate_project_folder` | Relocate a project folder on disk and update project/SQLite references intact |
+| `backup_storage_item` | Create a `.zip` or `.tar.gz` backup archive of a conversation or project |
+| `rename_update_project` | Rename a project and optionally rebind/migrate its workspace folder path |
+| `clean_garbage` | Scan (`dryRun`) or purge dead `0 B` stubs across SQLite + `agyhub_summaries_proto.pb`, dead locks, stale backups, and optional orphans |
+
+### App-Only UI Tools (10)
+Used internally by the embedded React frontend over the `@modelcontextprotocol/ext-apps` bridge: `app_refresh_all`, `app_preview_transcript`, `app_manage_conversation`, `app_bulk_conversations`, `app_set_vault_config`, `app_manage_config`, `app_manage_backups`, `app_delete_project`, `app_manage_vault_skills`, and `app_scan_artifacts`.
+
+---
+
+## Architecture
+
+```text
+antigravity-conversation-manager/
+├── plugin/
+│   ├── plugin.json             # Plugin manifest & suggested prompts
+│   ├── mcp_config.json         # Launches node ${PLUGIN_ROOT}/server.mjs --data-dir=${PLUGIN_DATA}
+│   └── assets/logo.svg         # Plugin icon
+├── src/
+│   ├── shared/types.ts         # Shared DTOs across server & UI
+│   ├── server/
+│   │   ├── server.ts           # MCP server, tool registration, embedded app.html delivery
+│   │   ├── paths.ts            # ~/.gemini path resolution, backup rotation & cross-platform helpers
+│   │   ├── protoPatch.ts       # Binary protobuf rewriter & agyhub_summaries_proto.pb pruner
+│   │   ├── state.ts            # Plugin config & manifest store
+│   │   ├── lsClient.ts         # Optional Antigravity Language Server Connect RPC client
+│   │   └── services/           # Projects/conversations, Vault junctions, artifacts, migrator, backups
+│   └── app/                    # React 19 + TypeScript single-file webview frontend
+├── scripts/
+│   ├── build-server.mjs        # Bundles server + embeds gzipped dist/index.html into dist/server.mjs
+│   └── deploy.mjs              # Deploys flat 4-file plugin & optionally zips dist/conversation-manager-bundle.zip
+└── tests/
+    └── storageManager.test.ts  # Vitest unit & stdio MCP integration suite
+```
+
+---
+
+## Development & Testing
+
+```bash
+npm run typecheck   # Type-check client & server TypeScript projects
+npm test            # Run Vitest unit & stdio MCP integration suite
+npm run build       # Build single-file UI + server.mjs
+npm run deploy      # Build and deploy plugin locally to ~/.gemini/config/plugins/conversation-manager
+npm run package     # Build, deploy, and package dist/conversation-manager-bundle.zip
+```
+
+---
+
+## License
+
+Licensed under the [GNU General Public License v3.0 (GPLv3)](LICENSE).

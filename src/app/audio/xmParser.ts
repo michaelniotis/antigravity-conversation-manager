@@ -1,0 +1,210 @@
+export type XmRepeatMode = 'song' | 'pattern' | 'off';
+
+export interface XmPatternCell {
+  note: number;
+  instrument: number;
+  volCol: number;
+  effect: number;
+  param: number;
+}
+
+export interface XmSample {
+  length: number;
+  loopStart: number;
+  loopLength: number;
+  loopType: 0 | 1 | 2;
+  volume: number;
+  finetune: number;
+  panning: number;
+  relNote: number;
+  pcm: Float32Array;
+}
+
+export interface XmInstrument {
+  name: string;
+  samples: XmSample[];
+  noteToSample: Uint8Array;
+}
+
+export interface XmModule {
+  title: string;
+  tracker: string;
+  songLength: number;
+  restartPosition: number;
+  channelCount: number;
+  patternCount: number;
+  instrumentCount: number;
+  linearPeriods: boolean;
+  defaultTempo: number;
+  defaultBpm: number;
+  orderTable: Uint8Array;
+  patterns: Array<{ rows: number; data: XmPatternCell[] }>;
+  instruments: XmInstrument[];
+}
+
+export function decodeBase64Bytes(b64: string): Uint8Array {
+  if (typeof globalThis.atob === 'function') {
+    const bin = globalThis.atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  return new Uint8Array(Buffer.from(b64, 'base64'));
+}
+
+function readAscii(bytes: Uint8Array, start: number, len: number): string {
+  let out = '';
+  for (let i = 0; i < len && start + i < bytes.length; i++) {
+    const c = bytes[start + i];
+    if (c === 0) break;
+    out += String.fromCharCode(c);
+  }
+  return out.trimEnd();
+}
+
+export function parseXmModule(bytes: Uint8Array): XmModule {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const sig = readAscii(bytes, 0, 17);
+  if (!sig.startsWith('Extended Module:')) {
+    throw new Error(`Unsupported module header: ${sig}`);
+  }
+
+  const title = readAscii(bytes, 17, 20);
+  const tracker = readAscii(bytes, 38, 20);
+  const hdrSize = view.getUint32(60, true);
+  const songLength = view.getUint16(64, true);
+  const restartPosition = view.getUint16(66, true);
+  const channelCount = view.getUint16(68, true);
+  const patternCount = view.getUint16(70, true);
+  const instrumentCount = view.getUint16(72, true);
+  const flags = view.getUint16(74, true);
+  const defaultTempo = Math.max(1, view.getUint16(76, true) || 6);
+  const defaultBpm = Math.max(32, view.getUint16(78, true) || 125);
+  const orderTable = bytes.slice(80, 80 + Math.max(1, songLength));
+
+  let pos = 60 + hdrSize;
+  const patterns: Array<{ rows: number; data: XmPatternCell[] }> = [];
+
+  for (let p = 0; p < patternCount; p++) {
+    const pHdrLen = view.getUint32(pos, true);
+    const rows = view.getUint16(pos + 5, true) || 64;
+    const packedLen = view.getUint16(pos + 7, true);
+    let q = pos + pHdrLen;
+    const end = q + packedLen;
+    const cells: XmPatternCell[] = new Array(rows * channelCount);
+
+    for (let idx = 0; idx < cells.length; idx++) {
+      if (q >= end) {
+        cells[idx] = { note: 0, instrument: 0, volCol: 0, effect: 0, param: 0 };
+        continue;
+      }
+      const flag = bytes[q++];
+      if (flag & 0x80) {
+        const note = flag & 0x01 ? bytes[q++] : 0;
+        const instrument = flag & 0x02 ? bytes[q++] : 0;
+        const volCol = flag & 0x04 ? bytes[q++] : 0;
+        const effect = flag & 0x08 ? bytes[q++] : 0;
+        const param = flag & 0x10 ? bytes[q++] : 0;
+        cells[idx] = { note, instrument, volCol, effect, param };
+      } else {
+        const instrument = bytes[q++] ?? 0;
+        const volCol = bytes[q++] ?? 0;
+        const effect = bytes[q++] ?? 0;
+        const param = bytes[q++] ?? 0;
+        cells[idx] = { note: flag, instrument, volCol, effect, param };
+      }
+    }
+    patterns.push({ rows, data: cells });
+    pos = end;
+  }
+
+  const instruments: XmInstrument[] = [];
+  for (let i = 0; i < instrumentCount; i++) {
+    const instSize = view.getUint32(pos, true);
+    const name = readAscii(bytes, pos + 4, 22);
+    const numSamples = view.getUint16(pos + 27, true);
+    const noteToSample = new Uint8Array(96);
+
+    if (numSamples > 0) {
+      const sampleHdrSize = view.getUint32(pos + 29, true);
+      for (let n = 0; n < 96 && pos + 33 + n < bytes.length; n++) {
+        noteToSample[n] = bytes[pos + 33 + n];
+      }
+      let sHdrPos = pos + instSize;
+      let dataPos = sHdrPos + numSamples * sampleHdrSize;
+      const samples: XmSample[] = [];
+
+      for (let s = 0; s < numSamples; s++) {
+        const byteLen = view.getUint32(sHdrPos, true);
+        const loopStartBytes = view.getUint32(sHdrPos + 4, true);
+        const loopLenBytes = view.getUint32(sHdrPos + 8, true);
+        const volume = Math.min(64, bytes[sHdrPos + 12]);
+        const finetune = view.getInt8(sHdrPos + 13);
+        const type = bytes[sHdrPos + 14];
+        const panning = bytes[sHdrPos + 15];
+        const relNote = view.getInt8(sHdrPos + 16);
+        const bits16 = Boolean(type & 0x10);
+        const rawLoopType = type & 0x03;
+        const loopType: 0 | 1 | 2 = rawLoopType === 2 ? 2 : rawLoopType === 1 ? 1 : 0;
+
+        const sampleLen = bits16 ? byteLen >> 1 : byteLen;
+        const loopStart = bits16 ? loopStartBytes >> 1 : loopStartBytes;
+        const loopLength = bits16 ? loopLenBytes >> 1 : loopLenBytes;
+        const pcm = new Float32Array(sampleLen);
+
+        if (bits16) {
+          let prev = 0;
+          for (let k = 0; k < sampleLen && dataPos + k * 2 + 1 < bytes.length; k++) {
+            const delta = view.getInt16(dataPos + k * 2, true);
+            prev = ((prev + delta) << 16) >> 16;
+            pcm[k] = prev / 32768;
+          }
+        } else {
+          let prev = 0;
+          for (let k = 0; k < sampleLen && dataPos + k < bytes.length; k++) {
+            const delta = view.getInt8(dataPos + k);
+            prev = ((prev + delta) << 24) >> 24;
+            pcm[k] = prev / 128;
+          }
+        }
+
+        samples.push({
+          length: sampleLen,
+          loopStart,
+          loopLength: loopType > 0 && loopLength > 0 ? loopLength : 0,
+          loopType: loopType > 0 && loopLength > 0 ? loopType : 0,
+          volume,
+          finetune,
+          panning,
+          relNote,
+          pcm,
+        });
+
+        dataPos += byteLen;
+        sHdrPos += sampleHdrSize;
+      }
+
+      instruments.push({ name, samples, noteToSample });
+      pos = dataPos;
+    } else {
+      instruments.push({ name, samples: [], noteToSample });
+      pos += instSize;
+    }
+  }
+
+  return {
+    title,
+    tracker,
+    songLength,
+    restartPosition,
+    channelCount,
+    patternCount,
+    instrumentCount,
+    linearPeriods: Boolean(flags & 1),
+    defaultTempo,
+    defaultBpm,
+    orderTable,
+    patterns,
+    instruments,
+  };
+}

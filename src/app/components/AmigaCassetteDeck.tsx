@@ -1,0 +1,299 @@
+import React, { useEffect, useRef, useState } from 'react';
+import type { XmRepeatMode } from '../audio/xmParser';
+
+interface AmigaCassetteDeckProps {
+  musicState: 'playing' | 'blocked' | 'paused';
+  musicVolume: number;
+  repeatMode: XmRepeatMode;
+  order: number;
+  totalOrders: number;
+  channelLevels: number[];
+  onTogglePlay: () => void;
+  onSeekOrder: (delta: number) => void;
+  onCycleRepeat: () => void;
+  onChangeVolume: (vol: number) => void;
+}
+
+export const AmigaCassetteDeck: React.FC<AmigaCassetteDeckProps> = ({
+  musicState,
+  musicVolume,
+  repeatMode,
+  order,
+  totalOrders,
+  channelLevels,
+  onTogglePlay,
+  onSeekOrder,
+  onCycleRepeat,
+  onChangeVolume,
+}) => {
+  const [scrubDir, setScrubDir] = useState<-1 | 0 | 1>(0);
+  const [reelAngle, setReelAngle] = useState<number>(0);
+  const scrubIntervalRef = useRef<number | null>(null);
+  const onSeekRef = useRef(onSeekOrder);
+  onSeekRef.current = onSeekOrder;
+
+  useEffect(() => {
+    if (scrubDir === 0) return;
+    const stop = () => {
+      if (scrubIntervalRef.current !== null) {
+        window.clearInterval(scrubIntervalRef.current);
+        scrubIntervalRef.current = null;
+      }
+      setScrubDir(0);
+    };
+    window.addEventListener('pointerup', stop);
+    window.addEventListener('pointercancel', stop);
+    return () => {
+      window.removeEventListener('pointerup', stop);
+      window.removeEventListener('pointercancel', stop);
+    };
+  }, [scrubDir]);
+
+  useEffect(() => {
+    const reduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (reduced || (musicState !== 'playing' && scrubDir === 0)) return;
+
+    let rafId = 0;
+    const step = () => {
+      const delta = scrubDir !== 0 ? scrubDir * 9.5 : 2.1;
+      setReelAngle((prev) => (prev + delta + 360) % 360);
+      rafId = window.requestAnimationFrame(step);
+    };
+    rafId = window.requestAnimationFrame(step);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [musicState, scrubDir]);
+
+  const startScrub = (dir: -1 | 1) => {
+    if (scrubIntervalRef.current !== null) {
+      window.clearInterval(scrubIntervalRef.current);
+    }
+    setScrubDir(dir);
+    onSeekRef.current(dir);
+    scrubIntervalRef.current = window.setInterval(() => {
+      onSeekRef.current(dir);
+    }, 140);
+  };
+
+  const safeTotal = Math.max(1, totalOrders);
+  const safeOrder = Math.max(0, Math.min(safeTotal - 1, order));
+  const posLabel = `${String(safeOrder + 1).padStart(2, '0')}/${String(safeTotal).padStart(2, '0')}`;
+  const ratio = safeTotal > 1 ? safeOrder / (safeTotal - 1) : 0;
+  const leftTapeR = (24 - ratio * 11).toFixed(1);
+  const rightTapeR = (13 + ratio * 11).toFixed(1);
+
+  const stateTag =
+    scrubDir > 0
+      ? 'FF >>'
+      : scrubDir < 0
+        ? '<< REW'
+        : musicState === 'playing'
+          ? 'PLAY'
+          : musicState === 'blocked'
+            ? 'CLICK'
+            : 'STOP';
+
+  const rptShort = repeatMode === 'song' ? 'SNG' : repeatMode === 'pattern' ? 'PAT' : 'OFF';
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 6 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 10 }}>
+        <span style={{ color: '#fde68a', fontWeight: 700 }}>MOD: IMPLODER.XM</span>
+        <span style={{ color: musicState === 'playing' ? '#6ee7b7' : '#8db6f8', fontWeight: 700 }}>
+          {stateTag} &bull; {posLabel}
+        </span>
+      </div>
+
+      {/* Animated SVG Amiga Cassette Shell */}
+      <svg
+        viewBox="0 0 220 94"
+        aria-label="Commodore Amiga Cassette Deck"
+        style={{
+          width: '100%',
+          height: 'auto',
+          display: 'block',
+          background: '#020810',
+          border: '1px solid #14556b',
+          borderRadius: 2,
+        }}
+      >
+        <defs>
+          <linearGradient id="amigaCassetteShell" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#122b44" />
+            <stop offset="100%" stopColor="#061422" />
+          </linearGradient>
+          <linearGradient id="amigaCassetteLabel" x1="0" y1="0" x2="1" y2="0">
+            <stop offset="0%" stopColor="#d97706" />
+            <stop offset="50%" stopColor="#fbbf24" />
+            <stop offset="100%" stopColor="#f59e0b" />
+          </linearGradient>
+        </defs>
+
+        <rect x="4" y="4" width="212" height="86" rx="5" fill="url(#amigaCassetteShell)" stroke="#22b8cf" strokeWidth="1.5" />
+        <circle cx="12" cy="12" r="2" fill="#5ad2f4" opacity="0.7" />
+        <circle cx="208" cy="12" r="2" fill="#5ad2f4" opacity="0.7" />
+        <circle cx="12" cy="82" r="2" fill="#5ad2f4" opacity="0.7" />
+        <circle cx="208" cy="82" r="2" fill="#5ad2f4" opacity="0.7" />
+
+        <rect x="18" y="10" width="184" height="22" rx="2" fill="url(#amigaCassetteLabel)" />
+        <rect x="20" y="12" width="180" height="4" fill="#03131d" opacity="0.22" />
+        <text x="24" y="25" fill="#03131d" fontSize="8.5" fontWeight="900" fontFamily="monospace">
+          IMPLODER.XM C-60 AMIGA
+        </text>
+        <text x="196" y="25" textAnchor="end" fill="#03131d" fontSize="8" fontWeight="900" fontFamily="monospace">
+          {posLabel}
+        </text>
+
+        <rect x="28" y="36" width="164" height="36" rx="4" fill="#020810" stroke="#22b8cf" strokeWidth="1" />
+        <rect x="94" y="47" width="32" height="14" rx="2" fill="#071829" stroke="#165e75" strokeWidth="1" />
+        <line x1="100" y1="54" x2="120" y2="54" stroke="#f59e0b" strokeWidth="1" strokeDasharray="2 2" />
+
+        <circle cx="64" cy="54" r={leftTapeR} fill="#2a1608" stroke="#78350f" strokeWidth="1" />
+        <circle cx="156" cy="54" r={rightTapeR} fill="#2a1608" stroke="#78350f" strokeWidth="1" />
+
+        <g transform={`translate(64 54) rotate(${reelAngle.toFixed(1)})`}>
+          <circle cx="0" cy="0" r="10" fill="#d9ebff" stroke="#22b8cf" strokeWidth="1" />
+          <circle cx="0" cy="0" r="4" fill="#030a14" />
+          <rect x="-1.2" y="-9.5" width="2.4" height="4" fill="#030a14" />
+          <rect x="-1.2" y="5.5" width="2.4" height="4" fill="#030a14" />
+          <rect x="-9.5" y="-1.2" width="4" height="2.4" fill="#030a14" />
+          <rect x="5.5" y="-1.2" width="4" height="2.4" fill="#030a14" />
+        </g>
+
+        <g transform={`translate(156 54) rotate(${reelAngle.toFixed(1)})`}>
+          <circle cx="0" cy="0" r="10" fill="#d9ebff" stroke="#22b8cf" strokeWidth="1" />
+          <circle cx="0" cy="0" r="4" fill="#030a14" />
+          <rect x="-1.2" y="-9.5" width="2.4" height="4" fill="#030a14" />
+          <rect x="-1.2" y="5.5" width="2.4" height="4" fill="#030a14" />
+          <rect x="-9.5" y="-1.2" width="4" height="2.4" fill="#030a14" />
+          <rect x="5.5" y="-1.2" width="4" height="2.4" fill="#030a14" />
+        </g>
+
+        <polygon points="48,90 58,76 162,76 172,90" fill="#0a1f33" stroke="#22b8cf" strokeWidth="1" />
+        <circle cx="72" cy="83" r="2.2" fill="#f59e0b" />
+        <circle cx="148" cy="83" r="2.2" fill="#f59e0b" />
+      </svg>
+
+      {/* Transport Buttons */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 3 }}>
+        <button
+          type="button"
+          title="Rewind pattern (hold to scrub backward) [ [ ]"
+          onPointerDown={() => startScrub(-1)}
+          style={{
+            padding: '3px 2px',
+            fontSize: 10,
+            fontWeight: 700,
+            fontFamily: 'inherit',
+            border: '1px solid #22b8cf',
+            background: scrubDir === -1 ? '#1b7f98' : '#082235',
+            color: scrubDir === -1 ? '#03131d' : '#7ce7ff',
+            cursor: 'pointer',
+          }}
+        >
+          &laquo; REW
+        </button>
+        <button
+          type="button"
+          title="Play / Pause XM (M)"
+          onClick={onTogglePlay}
+          style={{
+            padding: '3px 2px',
+            fontSize: 10,
+            fontWeight: 800,
+            fontFamily: 'inherit',
+            border: '1px solid #22b8cf',
+            background: musicState === 'playing' ? '#13809e' : '#082235',
+            color: musicState === 'playing' ? '#03131d' : '#fde68a',
+            cursor: 'pointer',
+          }}
+        >
+          {musicState === 'playing' ? '|| PAUSE' : '> PLAY'}
+        </button>
+        <button
+          type="button"
+          title="Fast Forward pattern (hold to scrub forward) [ ] ]"
+          onPointerDown={() => startScrub(1)}
+          style={{
+            padding: '3px 2px',
+            fontSize: 10,
+            fontWeight: 700,
+            fontFamily: 'inherit',
+            border: '1px solid #22b8cf',
+            background: scrubDir === 1 ? '#1b7f98' : '#082235',
+            color: scrubDir === 1 ? '#03131d' : '#7ce7ff',
+            cursor: 'pointer',
+          }}
+        >
+          FF &raquo;
+        </button>
+        <button
+          type="button"
+          title={`Repeat mode: ${repeatMode.toUpperCase()} (R to cycle SONG / PATTERN / OFF)`}
+          onClick={onCycleRepeat}
+          style={{
+            padding: '3px 2px',
+            fontSize: 10,
+            fontWeight: 700,
+            fontFamily: 'inherit',
+            border: '1px solid #f59e0b',
+            background: repeatMode === 'off' ? '#081826' : '#2a1906',
+            color: repeatMode === 'off' ? '#8db6f8' : '#fde68a',
+            cursor: 'pointer',
+          }}
+        >
+          RPT:{rptShort}
+        </button>
+      </div>
+
+      {/* 10-Channel Copper VU Meter */}
+      <div
+        aria-label="XM 10-channel level meter"
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(10, 1fr)',
+          gap: 2,
+          height: 14,
+          alignItems: 'end',
+          padding: '2px 3px',
+          background: '#020810',
+          border: '1px solid #14556b',
+        }}
+      >
+        {Array.from({ length: 10 }, (_, idx) => {
+          const lvl =
+            musicState === 'playing'
+              ? Math.max(0.08, Math.min(1, channelLevels[idx] ?? 0.08))
+              : 0.08;
+          return (
+            <div
+              key={idx}
+              style={{
+                height: `${Math.round(lvl * 100)}%`,
+                background: lvl > 0.72 ? '#f59e0b' : '#22b8cf',
+              }}
+            />
+          );
+        })}
+      </div>
+
+      {/* Volume Slider */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        <span style={{ fontSize: 10, color: '#5ad2f4' }}>VOL</span>
+        <input
+          type="range"
+          aria-label="XM music volume"
+          min={0}
+          max={100}
+          value={Math.round(musicVolume * 100)}
+          onChange={(e) => onChangeVolume(Number(e.target.value) / 100)}
+          style={{ flex: 1, accentColor: '#22b8cf', height: 12, cursor: 'pointer' }}
+        />
+        <span style={{ fontSize: 10, color: '#fde68a', width: 28, textAlign: 'right' }}>
+          {Math.round(musicVolume * 100)}%
+        </span>
+      </div>
+    </div>
+  );
+};

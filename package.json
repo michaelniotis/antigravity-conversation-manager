@@ -1,0 +1,35 @@
+{
+  "name": "conversation-manager",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Conversation Manager MCP App plugin",
+  "scripts": {
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit",
+    "build:ui": "vite build",
+    "build:server": "node scripts/build-server.mjs",
+    "build": "npm run build:ui && npm run build:server",
+    "deploy": "npm run build && node scripts/deploy.mjs",
+    "package": "npm run deploy && node scripts/deploy.mjs --package",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/ext-apps": "^1.0.1",
+    "@modelcontextprotocol/sdk": "^1.25.0",
+    "lucide-react": "^0.511.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@vitejs/plugin-react": "^4.4.1",
+    "esbuild": "^0.25.4",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5",
+    "vite-plugin-singlefile": "^2.0.3",
+    "vitest": "^3.1.3"
+  }
+}

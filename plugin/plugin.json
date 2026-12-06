@@ -1,0 +1,12 @@
+{
+  "name": "conversation-manager",
+  "displayName": "Conversation Manager",
+  "version": "1.0.0",
+  "description": "Manage Antigravity conversations, projects, transcripts, HDD skill vault NTFS junctions, and archived brain artifacts.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Open the Conversation Manager dashboard",
+    "Scan ~/.gemini disk usage and list heaviest conversations and artifacts",
+    "List skills in my HDD Vault and check symlink status in ~/.gemini/config/skills"
+  ]
+}

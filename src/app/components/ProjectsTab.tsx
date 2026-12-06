@@ -1,0 +1,2136 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Archive,
+  CheckSquare,
+  Eye,
+  FolderInput,
+  FolderPlus,
+  GitFork,
+  HardDriveDownload,
+  History,
+  MessageSquarePlus,
+  Pencil,
+  Pin,
+  Plus,
+  Search,
+  Settings,
+  Sparkles,
+  Square,
+  Trash2,
+} from 'lucide-react';
+import type {
+  BackupFormat,
+  BackupRecord,
+  ConversationEntry,
+  MigrateSourceMode,
+  MoveConversationMode,
+  ProjectSummary,
+  TranscriptPreviewResult,
+  UnregisteredProjectFolder,
+} from '../../shared/types';
+import { formatBytes, formatTimeAgo } from '../utils';
+
+interface ProjectsTabProps {
+  projects: ProjectSummary[];
+  conversations: ConversationEntry[];
+  backups: BackupRecord[];
+  unregisteredFolders: UnregisteredProjectFolder[];
+  projectsRoot: string;
+  backupRoot: string;
+  lsConnected: boolean;
+  canUpdateContext: boolean;
+  canSendMessage: boolean;
+  initialProjectId?: string;
+  initialConversationId?: string;
+  busy: boolean;
+  onPreviewTranscript: (conversationId: string, offset: number, query?: string) => Promise<TranscriptPreviewResult>;
+  onUpdateConversation: (
+    conversationId: string,
+    annotations: { title?: string; tags?: string[]; archived?: boolean; pinned?: boolean },
+  ) => Promise<void>;
+  onForkConversation: (params: {
+    sourceConversationId: string;
+    targetProjectId: string;
+    newTitle: string;
+    tags: string[];
+    copyPlansAndScratch: boolean;
+  }) => Promise<void>;
+  onDeleteConversation: (
+    conversationId: string,
+    confirmId: string,
+    createBackupFirst: boolean,
+  ) => Promise<void>;
+  onCreateProject: (params: {
+    name: string;
+    folderPath: string;
+    createFolderIfMissing: boolean;
+  }) => Promise<void>;
+  onMoveConversation: (params: {
+    conversationId: string;
+    targetProjectId: string;
+    mode: MoveConversationMode;
+    archiveOriginal: boolean;
+    copyPlansAndScratch: boolean;
+  }) => Promise<void>;
+  onMigrateProject: (params: {
+    projectId: string;
+    targetFolderPath: string;
+    sourceMode: MigrateSourceMode;
+    newName?: string;
+  }) => Promise<void>;
+  onRenameUpdateProject: (params: {
+    projectId: string;
+    name?: string;
+    targetFolderPath?: string;
+    pathChangeMode?: 'migrate' | 'rebind_only';
+    sourceMode?: MigrateSourceMode;
+  }) => Promise<void>;
+  onDeleteProject: (params: {
+    projectId: string;
+    confirmName: string;
+    deleteFolderFromDisk?: boolean;
+  }) => Promise<void>;
+  onBackupConversation: (params: {
+    conversationId: string;
+    format: BackupFormat;
+    outputDir?: string;
+  }) => Promise<void>;
+  onBackupProject: (params: {
+    projectId: string;
+    format: BackupFormat;
+    includeWorkspace: boolean;
+    excludeHeavyBuildDirs: boolean;
+    outputDir?: string;
+  }) => Promise<void>;
+  onOpenConfig: () => void;
+  onRequestLiveDeleteViaChat?: (conv: ConversationEntry, createBackupFirst: boolean) => Promise<void>;
+  onBulkDeleteConversations: (
+    conversationIds: string[],
+    confirmPhrase: string,
+    createBackupFirst: boolean,
+  ) => Promise<void>;
+  onBulkMoveConversations: (params: {
+    conversationIds: string[];
+    targetProjectId: string;
+    mode: MoveConversationMode;
+    archiveOriginal: boolean;
+    copyPlansAndScratch: boolean;
+  }) => Promise<void>;
+  onBulkBackupConversations: (params: {
+    conversationIds: string[];
+    format: BackupFormat;
+    outputDir?: string;
+  }) => Promise<void>;
+  onRequestBulkLiveDeleteViaChat?: (
+    convs: ConversationEntry[],
+    createBackupFirst: boolean,
+  ) => Promise<void>;
+  onRequestLiveMoveViaChat?: (params: {
+    convs: ConversationEntry[];
+    targetProject: ProjectSummary;
+    copyPlansAndScratch: boolean;
+    archiveOriginal: boolean;
+    deleteOriginal: boolean;
+  }) => Promise<void>;
+  onAttachContextToChat?: (conv: ConversationEntry) => Promise<void>;
+  onJumpToArtifacts: (conversationId: string, projectId: string) => void;
+  garbageCount?: number;
+  onOpenCleanGarbage?: () => void;
+}
+
+function joinChildPath(baseDir: string, name: string): string {
+  const cleanBase = baseDir.replace(/[\\/]+$/, '');
+  const cleanChild = name.trim().replace(/[<>:"/\\|?*]+/g, '-');
+  if (!cleanChild) return cleanBase;
+  const sep = cleanBase.includes('\\') || /^[a-zA-Z]:/.test(cleanBase) ? '\\' : '/';
+  return `${cleanBase}${sep}${cleanChild}`;
+}
+
+function getParentDir(targetPath: string): string {
+  const clean = targetPath.replace(/[\\/]+$/, '');
+  const idx = Math.max(clean.lastIndexOf('\\'), clean.lastIndexOf('/'));
+  return idx > 0 ? clean.slice(0, idx) : clean;
+}
+
+function normalizePathCmp(p: string): string {
+  return p.trim().replace(/[\\/]+$/, '').toLowerCase();
+}
+
+function isProtectedPathClient(targetPath: string, projectsRoot: string): boolean {
+  const cmp = normalizePathCmp(targetPath);
+  if (!cmp) return true;
+  if (/^[a-z]:$/.test(cmp) || cmp === 'g:\\my drive') return true;
+  return cmp === normalizePathCmp(projectsRoot);
+}
+
+export const ProjectsTab: React.FC<ProjectsTabProps> = ({
+  projects,
+  conversations,
+  backups,
+  unregisteredFolders,
+  projectsRoot,
+  backupRoot,
+  lsConnected,
+  canUpdateContext,
+  canSendMessage,
+  initialProjectId,
+  initialConversationId,
+  busy,
+  onPreviewTranscript,
+  onUpdateConversation,
+  onForkConversation,
+  onDeleteConversation,
+  onCreateProject,
+  onMoveConversation,
+  onMigrateProject,
+  onRenameUpdateProject,
+  onDeleteProject,
+  onBackupConversation,
+  onBackupProject,
+  onOpenConfig,
+  onRequestLiveDeleteViaChat,
+  onBulkDeleteConversations,
+  onBulkMoveConversations,
+  onBulkBackupConversations,
+  onRequestBulkLiveDeleteViaChat,
+  onRequestLiveMoveViaChat,
+  onAttachContextToChat,
+  onJumpToArtifacts,
+  garbageCount,
+  onOpenCleanGarbage,
+}) => {
+  const [selectedProjectId, setSelectedProjectId] = useState<string>(initialProjectId || 'ALL');
+  const [sourceFilter, setSourceFilter] = useState<string>('ALL');
+  const [showArchived, setShowArchived] = useState<boolean>(false);
+  const [showGarbage, setShowGarbage] = useState<boolean>(false);
+  const [query, setQuery] = useState<string>('');
+
+  useEffect(() => {
+    if (initialProjectId) {
+      setSelectedProjectId(initialProjectId);
+    }
+  }, [initialProjectId]);
+
+  const [transcript, setTranscript] = useState<TranscriptPreviewResult | null>(null);
+  const [transcriptConv, setTranscriptConv] = useState<ConversationEntry | null>(null);
+  const [transcriptQuery, setTranscriptQuery] = useState<string>('');
+  const [transcriptLoading, setTranscriptLoading] = useState<boolean>(false);
+
+  const [editModal, setEditModal] = useState<{
+    conv: ConversationEntry;
+    title: string;
+    tags: string;
+  } | null>(null);
+
+  const [forkModal, setForkModal] = useState<{
+    conv: ConversationEntry;
+    targetProjectId: string;
+    newTitle: string;
+    tags: string;
+    copyPlans: boolean;
+  } | null>(null);
+
+  const [deleteModal, setDeleteModal] = useState<{
+    conv: ConversationEntry;
+    confirmInput: string;
+    createBackupFirst: boolean;
+  } | null>(null);
+
+  const [newProjectModal, setNewProjectModal] = useState<{
+    name: string;
+    folderPath: string;
+    folderManuallyEdited: boolean;
+    createFolderIfMissing: boolean;
+  } | null>(null);
+
+  const [moveModal, setMoveModal] = useState<{
+    conv: ConversationEntry;
+    targetProjectId: string;
+    mode: MoveConversationMode;
+    archiveOriginal: boolean;
+    deleteOriginal: boolean;
+    copyPlansAndScratch: boolean;
+  } | null>(null);
+
+  const [migrateModal, setMigrateModal] = useState<{
+    project: ProjectSummary;
+    targetFolderPath: string;
+    newName: string;
+    sourceMode: MigrateSourceMode;
+  } | null>(null);
+
+  const [editProjectModal, setEditProjectModal] = useState<{
+    project: ProjectSummary;
+    name: string;
+    targetFolderPath: string;
+    renameFolderWithName: boolean;
+    pathChangeMode: 'migrate' | 'rebind_only';
+    sourceMode: MigrateSourceMode;
+  } | null>(null);
+
+  const [deleteProjectModal, setDeleteProjectModal] = useState<{
+    project: ProjectSummary;
+    confirmInput: string;
+    deleteFolderFromDisk: boolean;
+  } | null>(null);
+
+  const [backupModal, setBackupModal] = useState<{
+    kind: 'conversation' | 'project';
+    targetId: string;
+    targetName: string;
+    format: BackupFormat;
+    includeWorkspace: boolean;
+    excludeHeavyBuildDirs: boolean;
+    outputDir: string;
+  } | null>(null);
+
+  const [showBackupsModal, setShowBackupsModal] = useState(false);
+
+  const [selectedConvIds, setSelectedConvIds] = useState<Set<string>>(new Set());
+  const [bulkDeleteModal, setBulkDeleteModal] = useState<{
+    confirmInput: string;
+    createBackupFirst: boolean;
+  } | null>(null);
+  const [bulkMoveModal, setBulkMoveModal] = useState<{
+    targetProjectId: string;
+    mode: MoveConversationMode;
+    archiveOriginal: boolean;
+    deleteOriginal: boolean;
+    copyPlansAndScratch: boolean;
+  } | null>(null);
+  const [bulkBackupModal, setBulkBackupModal] = useState<{
+    format: BackupFormat;
+    outputDir: string;
+  } | null>(null);
+
+  const selectedProject = useMemo(
+    () => projects.find((p) => p.id === selectedProjectId) ?? null,
+    [projects, selectedProjectId],
+  );
+
+  const realProjects = useMemo(
+    () => projects.filter((p) => !p.isVirtual && p.workspacePaths.length > 0),
+    [projects],
+  );
+
+  const garbageStubCount = useMemo(
+    () => conversations.filter((c) => c.isGarbageStub).length,
+    [conversations],
+  );
+
+  const filteredConversations = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return conversations.filter((c) => {
+      if (selectedProjectId !== 'ALL' && c.projectId !== selectedProjectId) return false;
+      if (sourceFilter !== 'ALL' && c.source !== sourceFilter) return false;
+      if (!showArchived && c.archived) return false;
+      if (!showGarbage && c.isGarbageStub) return false;
+      if (q) {
+        const hay = `${c.title} ${c.id} ${c.projectName} ${c.workspacePath || ''} ${c.tags.join(' ')}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [conversations, selectedProjectId, sourceFilter, showArchived, showGarbage, query]);
+
+  const selectedUniqueConvs = useMemo(() => {
+    const map = new Map<string, ConversationEntry>();
+    for (const c of conversations) {
+      if (!selectedConvIds.has(c.id)) continue;
+      const existing = map.get(c.id);
+      if (!existing || (existing.source !== 'antigravity' && c.source === 'antigravity')) {
+        map.set(c.id, c);
+      }
+    }
+    return Array.from(map.values());
+  }, [conversations, selectedConvIds]);
+
+  const selectedTotalBytes = useMemo(
+    () => selectedUniqueConvs.reduce((sum, c) => sum + c.totalBytes, 0),
+    [selectedUniqueConvs],
+  );
+
+  const visibleUniqueIds = useMemo(
+    () => Array.from(new Set(filteredConversations.map((c) => c.id))),
+    [filteredConversations],
+  );
+
+  const visibleGhostIds = useMemo(
+    () => Array.from(new Set(filteredConversations.filter((c) => c.isGhost).map((c) => c.id))),
+    [filteredConversations],
+  );
+
+  const toggleConvSelection = (id: string) => {
+    setSelectedConvIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const openTranscript = async (conv: ConversationEntry, offset = 0, q = '') => {
+    setTranscriptConv(conv);
+    setTranscriptLoading(true);
+    try {
+      const res = await onPreviewTranscript(conv.id, offset, q);
+      setTranscript(res);
+    } finally {
+      setTranscriptLoading(false);
+    }
+  };
+
+  return (
+    <div className="split-2">
+      <div className="list-stack" style={{ gap: 10, alignSelf: 'start' }}>
+        <div className="card">
+          <div className="card-header">
+            <span>Projects ({projects.length})</span>
+            <div className="toolbar">
+              <button
+                className="btn sm"
+                onClick={() => setShowBackupsModal(true)}
+              >
+                <History size={12} /> Backups ({backups.length})
+              </button>
+              <button
+                className="btn sm primary"
+                disabled={busy}
+                onClick={() =>
+                  setNewProjectModal({
+                    name: '',
+                    folderPath: '',
+                    folderManuallyEdited: false,
+                    createFolderIfMissing: true,
+                  })
+                }
+              >
+                <Plus size={12} /> New
+              </button>
+            </div>
+          </div>
+
+          <div className="list-row" style={{ padding: '6px 8px' }}>
+            <span className="stat-label mono truncate" style={{ flex: 1 }} title={projectsRoot}>
+              Root: {projectsRoot}
+            </span>
+            <button className="btn sm" onClick={onOpenConfig} title="Configure directories in Config tab">
+              <Settings size={11} /> Configure
+            </button>
+          </div>
+
+          <div className="list-stack">
+            <button
+              className={`list-row ${selectedProjectId === 'ALL' ? 'selected' : ''}`}
+              style={{ width: '100%', textAlign: 'left', cursor: 'pointer', color: 'inherit' }}
+              onClick={() => setSelectedProjectId('ALL')}
+            >
+              <strong>All Projects &amp; Workspaces</strong>
+              <span className="badge tabular">{conversations.length}</span>
+            </button>
+            {projects.map((p) => (
+              <button
+                key={p.id}
+                className={`list-row ${selectedProjectId === p.id ? 'selected' : ''}`}
+                style={{ width: '100%', textAlign: 'left', cursor: 'pointer', color: 'inherit' }}
+                onClick={() => setSelectedProjectId(p.id)}
+              >
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div className="truncate" style={{ fontWeight: 600 }}>
+                    {p.name}
+                  </div>
+                  <div className="stat-label mono truncate">
+                    {p.workspacePaths[0] || (p.isVirtual ? 'Virtual scope' : p.id)}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2 }}>
+                  <span className="badge tabular">{p.conversationCount}</span>
+                  <span className="stat-label tabular">{formatBytes(p.totalBytes)}</span>
+                </div>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {unregisteredFolders.length > 0 && (
+          <div className="card">
+            <div className="card-header">
+              <span>Unregistered Folders ({unregisteredFolders.length})</span>
+            </div>
+            <div className="list-stack">
+              {unregisteredFolders.map((folder) => (
+                <div key={folder.fullPath} className="list-row">
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <div className="truncate" style={{ fontWeight: 600 }}>
+                      {folder.name}
+                    </div>
+                    <div className="stat-label mono truncate">
+                      {folder.fullPath} &middot; {folder.fileCount} items
+                    </div>
+                  </div>
+                  <button
+                    className="btn sm primary"
+                    disabled={busy}
+                    onClick={() =>
+                      onCreateProject({
+                        name: folder.name,
+                        folderPath: folder.fullPath,
+                        createFolderIfMissing: false,
+                      })
+                    }
+                  >
+                    Register
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+
+      <div className="list-stack" style={{ gap: 10 }}>
+        {selectedProject && (
+          <div className="card">
+            <div className="card-header">
+              <div style={{ minWidth: 0, flex: '1 1 220px' }}>
+                <div>{selectedProject.name}</div>
+                <div className="stat-label mono truncate">
+                  {selectedProject.workspacePaths[0] || selectedProject.id}
+                </div>
+              </div>
+              <div className="toolbar">
+                {!selectedProject.isVirtual && (
+                  <button
+                    className="btn sm"
+                    disabled={busy}
+                    onClick={() =>
+                      setEditProjectModal({
+                        project: selectedProject,
+                        name: selectedProject.name,
+                        targetFolderPath: selectedProject.workspacePaths[0] || '',
+                        renameFolderWithName: false,
+                        pathChangeMode: 'migrate',
+                        sourceMode: 'keep_source',
+                      })
+                    }
+                  >
+                    <Pencil size={12} /> Edit / Rename
+                  </button>
+                )}
+                {!selectedProject.isVirtual && selectedProject.workspacePaths[0] && (
+                  <button
+                    className="btn sm"
+                    disabled={busy}
+                    onClick={() =>
+                      setMigrateModal({
+                        project: selectedProject,
+                        targetFolderPath: joinChildPath(projectsRoot, selectedProject.name),
+                        newName: selectedProject.name,
+                        sourceMode: 'keep_source',
+                      })
+                    }
+                  >
+                    <FolderInput size={12} /> Migrate Folder
+                  </button>
+                )}
+                <button
+                  className="btn sm primary"
+                  disabled={busy}
+                  onClick={() =>
+                    setBackupModal({
+                      kind: 'project',
+                      targetId: selectedProject.id,
+                      targetName: selectedProject.name,
+                      format: 'zip',
+                      includeWorkspace: !selectedProject.isVirtual,
+                      excludeHeavyBuildDirs: true,
+                      outputDir: '',
+                    })
+                  }
+                >
+                  <HardDriveDownload size={12} /> Backup Project
+                </button>
+                {!selectedProject.isVirtual &&
+                  selectedProject.id !== 'outside-of-project' &&
+                  selectedProject.id !== 'default-cli-project' && (
+                    <button
+                      className="btn sm danger"
+                      disabled={busy || selectedProject.conversationCount > 0}
+                      title={
+                        selectedProject.conversationCount > 0
+                          ? 'Move or delete all conversations in this project before deleting'
+                          : 'Delete empty project registration'
+                      }
+                      onClick={() =>
+                        setDeleteProjectModal({
+                          project: selectedProject,
+                          confirmInput: '',
+                          deleteFolderFromDisk: false,
+                        })
+                      }
+                    >
+                      <Trash2 size={12} /> Delete
+                    </button>
+                  )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        <div className="card">
+          <div className="toolbar">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 1, minWidth: 180 }}>
+              <Search size={14} />
+              <input
+                className="input"
+                style={{ width: '100%' }}
+                placeholder="Search conversations, UUIDs, tags, workspace..."
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            </div>
+            <select
+              className="select"
+              value={sourceFilter}
+              onChange={(e) => setSourceFilter(e.target.value)}
+            >
+              <option value="ALL">All Sources</option>
+              <option value="antigravity">GUI (antigravity)</option>
+              <option value="antigravity-cli">CLI (antigravity-cli)</option>
+              <option value="orphan">Orphan brain/</option>
+            </select>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12 }}>
+              <input
+                type="checkbox"
+                checked={showArchived}
+                onChange={(e) => setShowArchived(e.target.checked)}
+              />
+              Show Archived
+            </label>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12 }}>
+              <input
+                type="checkbox"
+                checked={showGarbage}
+                onChange={(e) => setShowGarbage(e.target.checked)}
+              />
+              Show Garbage{garbageStubCount > 0 ? ` (${garbageStubCount})` : ''}
+            </label>
+          </div>
+          {!lsConnected && (
+            <div className="stat-label">
+              Local SQLite &amp; filesystem mode: Read, SQLite Rebind, Local Delete, Bulk Actions, Migrate, Backup &amp; Transcript Preview work offline.{' '}
+              {canSendMessage
+                ? 'Use Side Panel live delete for active Antigravity sessions, or set an optional session LS override in Config.'
+                : 'Live LS mutations can be enabled via optional session LS override in Config.'}
+            </div>
+          )}
+          <div className="toolbar" style={{ justifyContent: 'space-between' }}>
+            <div className="toolbar">
+              <button
+                className="btn sm"
+                disabled={busy || visibleUniqueIds.length === 0}
+                onClick={() => setSelectedConvIds(new Set(visibleUniqueIds))}
+              >
+                Select All Visible ({visibleUniqueIds.length})
+              </button>
+              <button
+                className="btn sm"
+                disabled={busy || visibleGhostIds.length === 0}
+                onClick={() => setSelectedConvIds(new Set(visibleGhostIds))}
+              >
+                Select Ghosts ({visibleGhostIds.length})
+              </button>
+              {selectedConvIds.size > 0 && (
+                <button className="btn sm" onClick={() => setSelectedConvIds(new Set())}>
+                  Clear ({selectedUniqueConvs.length})
+                </button>
+              )}
+              {onOpenCleanGarbage && (
+                <button className="btn sm" disabled={busy} onClick={onOpenCleanGarbage}>
+                  <Sparkles size={12} /> Clean Garbage
+                  {typeof garbageCount === 'number' && garbageCount > 0 ? ` (${garbageCount})` : ''}
+                </button>
+              )}
+            </div>
+            {selectedUniqueConvs.length > 0 && (
+              <div className="toolbar">
+                <button
+                  className="btn sm"
+                  disabled={busy}
+                  onClick={() =>
+                    setBulkMoveModal({
+                      targetProjectId: realProjects[0]?.id || projects[0]?.id || 'outside-of-project',
+                      mode: 'rebind_sqlite',
+                      archiveOriginal: true,
+                      deleteOriginal: false,
+                      copyPlansAndScratch: true,
+                    })
+                  }
+                >
+                  <FolderInput size={12} /> Bulk Move ({selectedUniqueConvs.length})
+                </button>
+                <button
+                  className="btn sm"
+                  disabled={busy}
+                  onClick={() => setBulkBackupModal({ format: 'zip', outputDir: '' })}
+                >
+                  <HardDriveDownload size={12} /> Bulk Backup ({selectedUniqueConvs.length})
+                </button>
+                <button
+                  className="btn sm danger"
+                  disabled={busy}
+                  onClick={() =>
+                    setBulkDeleteModal({ confirmInput: '', createBackupFirst: true })
+                  }
+                >
+                  <Trash2 size={12} /> Bulk Delete ({selectedUniqueConvs.length} &middot;{' '}
+                  {formatBytes(selectedTotalBytes)})
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="list-stack">
+          {filteredConversations.map((c) => {
+            const isHighlighted = initialConversationId === c.id;
+            const isChecked = selectedConvIds.has(c.id);
+            return (
+              <div
+                key={`${c.source}:${c.id}`}
+                className={`card ${isHighlighted || isChecked ? 'selected' : ''}`}
+                style={isHighlighted || isChecked ? { borderColor: 'var(--ring)' } : undefined}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                  <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, minWidth: 0, flex: 1 }}>
+                    <button
+                      className="btn sm"
+                      type="button"
+                      onClick={() => toggleConvSelection(c.id)}
+                      aria-label="Toggle conversation selection"
+                      style={{ marginTop: 2 }}
+                    >
+                      {isChecked ? <CheckSquare size={14} /> : <Square size={14} />}
+                    </button>
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        <strong>{c.title}</strong>
+                      <span className="badge info">{c.projectName}</span>
+                      <span className="badge">{c.source}</span>
+                      {c.pinned && <span className="badge success">Pinned</span>}
+                      {c.archived && <span className="badge warning">Archived</span>}
+                      {c.isGhost && (
+                        <span
+                          className="badge danger"
+                          title="Summary row exists in SQLite/Antigravity cache, but conversation DB and brain/ files are already deleted"
+                        >
+                          Ghost (Empty)
+                        </span>
+                      )}
+                      {c.tags.map((t) => (
+                        <span key={t} className="badge">
+                          #{t}
+                        </span>
+                      ))}
+                    </div>
+                    <div className="stat-label mono truncate">
+                      {c.id} &middot; {c.stepCount} steps &middot; {formatTimeAgo(c.updatedAt)}
+                      {c.workspacePath ? ` · ${c.workspacePath}` : ''}
+                    </div>
+                  </div>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <span className="badge warning tabular">{formatBytes(c.totalBytes)}</span>
+                  </div>
+                </div>
+
+                {c.preview && (
+                  <div className="stat-label truncate" style={{ maxWidth: '100%' }}>
+                    {c.preview}
+                  </div>
+                )}
+
+                <div className="toolbar">
+                  <button
+                    className="btn sm primary"
+                    disabled={!c.hasTranscript || transcriptLoading}
+                    onClick={() => openTranscript(c, 0, '')}
+                  >
+                    <Eye size={12} /> {c.hasTranscript ? 'Preview Transcript' : 'No transcript.jsonl'}
+                  </button>
+                  <button
+                    className="btn sm"
+                    onClick={() => onJumpToArtifacts(c.id, c.projectId)}
+                  >
+                    Artifacts ({c.artifactCount})
+                  </button>
+                  <button
+                    className="btn sm"
+                    disabled={busy}
+                    onClick={() =>
+                      setMoveModal({
+                        conv: c,
+                        targetProjectId: realProjects[0]?.id || projects[0]?.id || c.projectId,
+                        mode: 'rebind_sqlite',
+                        archiveOriginal: true,
+                        deleteOriginal: false,
+                        copyPlansAndScratch: true,
+                      })
+                    }
+                  >
+                    <FolderInput size={12} /> Move to Project
+                  </button>
+                  <button
+                    className="btn sm"
+                    disabled={busy}
+                    onClick={() =>
+                      setBackupModal({
+                        kind: 'conversation',
+                        targetId: c.id,
+                        targetName: c.title,
+                        format: 'zip',
+                        includeWorkspace: false,
+                        excludeHeavyBuildDirs: true,
+                        outputDir: '',
+                      })
+                    }
+                  >
+                    <HardDriveDownload size={12} /> Backup
+                  </button>
+                  {canUpdateContext && onAttachContextToChat && (
+                    <button
+                      className="btn sm"
+                      disabled={busy}
+                      onClick={() => onAttachContextToChat(c)}
+                    >
+                      <MessageSquarePlus size={12} /> Attach Context
+                    </button>
+                  )}
+                  <button
+                    className="btn sm"
+                    disabled={!lsConnected || busy}
+                    onClick={() =>
+                      setEditModal({ conv: c, title: c.title, tags: c.tags.join(', ') })
+                    }
+                  >
+                    <Pencil size={12} /> Rename/Tag
+                  </button>
+                  <button
+                    className="btn sm"
+                    disabled={!lsConnected || busy}
+                    onClick={() =>
+                      onUpdateConversation(c.id, { pinned: !c.pinned })
+                    }
+                  >
+                    <Pin size={12} /> {c.pinned ? 'Unpin' : 'Pin'}
+                  </button>
+                  <button
+                    className="btn sm"
+                    disabled={!lsConnected || busy}
+                    onClick={() =>
+                      onUpdateConversation(c.id, { archived: !c.archived })
+                    }
+                  >
+                    <Archive size={12} /> {c.archived ? 'Unarchive' : 'Archive'}
+                  </button>
+                  <button
+                    className="btn sm"
+                    disabled={!lsConnected || busy}
+                    onClick={() =>
+                      setForkModal({
+                        conv: c,
+                        targetProjectId: c.projectId,
+                        newTitle: `Fork: ${c.title}`,
+                        tags: ['forked', ...c.tags].join(', '),
+                        copyPlans: true,
+                      })
+                    }
+                  >
+                    <GitFork size={12} /> Fork
+                  </button>
+                  <button
+                    className="btn sm danger"
+                    disabled={busy || c.runState === 'RUN_STATE_RUNNING'}
+                    title={
+                      c.runState === 'RUN_STATE_RUNNING'
+                        ? 'Cannot delete an actively running conversation'
+                        : lsConnected
+                          ? 'Delete via ConversationService'
+                          : 'Delete locally from SQLite and disk'
+                    }
+                    onClick={() =>
+                      setDeleteModal({
+                        conv: c,
+                        confirmInput: '',
+                        createBackupFirst: true,
+                      })
+                    }
+                  >
+                    <Trash2 size={12} /> Delete
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+          {filteredConversations.length === 0 && (
+            <div className="card">
+              <div className="stat-label">No conversations match your filters.</div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* New Project Modal */}
+      {newProjectModal && (
+        <div className="modal-backdrop" onClick={() => setNewProjectModal(null)}>
+          <div className="modal-box" onClick={(e) => e.stopPropagation()}>
+            <div className="card-header">
+              <span>
+                <FolderPlus size={14} style={{ verticalAlign: 'middle', marginRight: 6 }} />
+                Create New Antigravity Project
+              </span>
+              <button className="btn sm" onClick={() => setNewProjectModal(null)}>
+                Cancel
+              </button>
+            </div>
+            <label className="stat-label">Project Name</label>
+            <input
+              className="input"
+              placeholder="e.g. HV Cell Tester"
+              value={newProjectModal.name}
+              onChange={(e) => {
+                const nextName = e.target.value;
+                setNewProjectModal({
+                  ...newProjectModal,
+                  name: nextName,
+                  folderPath: newProjectModal.folderManuallyEdited
+                    ? newProjectModal.folderPath
+                    : joinChildPath(projectsRoot, nextName),
+                });
+              }}
+            />
+            <label className="stat-label">Target Workspace Folder Path</label>
+            <input
+              className="input mono"
+              placeholder={joinChildPath(projectsRoot, 'MyProject')}
+              value={newProjectModal.folderPath}
+              onChange={(e) =>
+                setNewProjectModal({
+                  ...newProjectModal,
+                  folderPath: e.target.value,
+                  folderManuallyEdited: true,
+                })
+              }
+            />
+            <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+              <input
+                type="checkbox"
+                checked={newProjectModal.createFolderIfMissing}
+                onChange={(e) =>
+                  setNewProjectModal({
+                    ...newProjectModal,
+                    createFolderIfMissing: e.target.checked,
+                  })
+                }
+              />
+              Create folder on disk if it does not exist yet
+            </label>
+            <div className="toolbar" style={{ justifyContent: 'flex-end' }}>
+              {isProtectedPathClient(newProjectModal.folderPath, projectsRoot) &&
+                newProjectModal.folderPath.trim() && (
+                  <span className="badge danger" style={{ marginRight: 'auto' }}>
+                    Choose a subfolder inside {projectsRoot} (not the root itself)
+                  </span>
+                )}
+              <button
+                className="btn primary"
+                disabled={
+                  busy ||
+                  !newProjectModal.name.trim() ||
+                  !newProjectModal.folderPath.trim() ||
+                  isProtectedPathClient(newProjectModal.folderPath, projectsRoot)
+                }
+                onClick={async () => {
+                  await onCreateProject({
+                    name: newProjectModal.name.trim(),
+                    folderPath: newProjectModal.folderPath.trim(),
+                    createFolderIfMissing: newProjectModal.createFolderIfMissing,
+                  });
+                  setNewProjectModal(null);
+                }}
+              >
+                Create Project
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Move Conversation to Project Modal */}
+      {moveModal && (
+        <div className="modal-backdrop" onClick={() => setMoveModal(null)}>
+          <div className="modal-box" onClick={(e) => e.stopPropagation()}>
+            <div className="card-header">
+              <span>Move Conversation to Project</span>
+              <button className="btn sm" onClick={() => setMoveModal(null)}>
+                Cancel
+              </button>
+            </div>
+            <div className="stat-label">
+              Conversation: <strong>{moveModal.conv.title}</strong> ({moveModal.conv.projectName})
+            </div>
+            <label className="stat-label">Target Project</label>
+            <select
+              className="select"
+              value={moveModal.targetProjectId}
+              onChange={(e) =>
+                setMoveModal({ ...moveModal, targetProjectId: e.target.value })
+              }
+            >
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} ({p.workspacePaths[0] || p.id})
+                </option>
+              ))}
+            </select>
+            <label className="stat-label">Move Mode</label>
+            <select
+              className="select"
+              value={moveModal.mode}
+              onChange={(e) =>
+                setMoveModal({
+                  ...moveModal,
+                  mode: e.target.value as MoveConversationMode,
+                })
+              }
+            >
+              <option value="safe_rehome" disabled={!lsConnected && !canSendMessage}>
+                Fork as New Chat in Target Project (Copies brain/ docs only — empty chat history{!lsConnected && canSendMessage ? ' via Side Panel' : ''})
+              </option>
+              <option value="rebind_sqlite">
+                Move Existing Conversation (Keeps all chat messages &amp; UUID; updates SQLite &amp; trajectory metadata)
+              </option>
+            </select>
+            {moveModal.mode === 'safe_rehome' ? (
+              <>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+                  <input
+                    type="checkbox"
+                    checked={moveModal.copyPlansAndScratch}
+                    onChange={(e) =>
+                      setMoveModal({ ...moveModal, copyPlansAndScratch: e.target.checked })
+                    }
+                  />
+                  Copy all Markdown plans, scratch/**, .user_uploaded/** &amp; recordings recursively
+                </label>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+                  <input
+                    type="checkbox"
+                    disabled={moveModal.deleteOriginal}
+                    checked={moveModal.archiveOriginal && !moveModal.deleteOriginal}
+                    onChange={(e) =>
+                      setMoveModal({ ...moveModal, archiveOriginal: e.target.checked })
+                    }
+                  />
+                  Archive original conversation after moving
+                </label>
+                {!lsConnected && canSendMessage && onRequestLiveMoveViaChat && (
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+                    <input
+                      type="checkbox"
+                      checked={moveModal.deleteOriginal}
+                      onChange={(e) =>
+                        setMoveModal({ ...moveModal, deleteOriginal: e.target.checked })
+                      }
+                    />
+                    Permanently delete original conversation instead of archiving
+                  </label>
+                )}
+              </>
+            ) : (
+              <div className="banner warning">
+                Preserves all chat messages and UUID. Updates all summary DBs, raw_summary, and trajectory_metadata_blob (creating .bak backups). If Antigravity is running, note that an open Antigravity session may cache the old project until closed/re-applied.
+              </div>
+            )}
+            <div className="toolbar" style={{ justifyContent: 'flex-end' }}>
+              {moveModal.mode === 'safe_rehome' && !lsConnected && canSendMessage && onRequestLiveMoveViaChat ? (
+                <button
+                  className="btn primary"
+                  disabled={busy}
+                  onClick={async () => {
+                    const targetProj = projects.find((p) => p.id === moveModal.targetProjectId);
+                    if (!targetProj) return;
+                    await onRequestLiveMoveViaChat({
+                      convs: [moveModal.conv],
+                      targetProject: targetProj,
+                      copyPlansAndScratch: moveModal.copyPlansAndScratch,
+                      archiveOriginal: moveModal.archiveOriginal,
+                      deleteOriginal: moveModal.deleteOriginal,
+                    });
+                    setMoveModal(null);
+                  }}
+                >
+                  Move via Live Chat Agent (Recommended)
+                </button>
+              ) : (
+                <button
+                  className="btn primary"
+                  disabled={busy}
+                  onClick={async () => {
+                    await onMoveConversation({
+                      conversationId: moveModal.conv.id,
+                      targetProjectId: moveModal.targetProjectId,
+                      mode: moveModal.mode,
+                      archiveOriginal: moveModal.archiveOriginal,
+                      copyPlansAndScratch: moveModal.copyPlansAndScratch,
+                    });
+                    setSelectedProjectId(moveModal.targetProjectId);
+                    setMoveModal(null);
+                  }}
+                >
+                  Move Conversation
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Migrate Project Folder Modal */}
+      {migrateModal && (
+        <div className="modal-backdrop" onClick={() => setMigrateModal(null)}>
+          <div className="modal-box" onClick={(e) => e.stopPropagation()}>
+            <div className="card-header">
+              <span>Migrate Project Folder Intact</span>
+              <button className="btn sm" onClick={() => setMigrateModal(null)}>
+                Cancel
+              </button>
+            </div>
+            <div className="stat-label mono">
+              From: {migrateModal.project.workspacePaths[0]}
+            </div>
+            <label className="stat-label">Target Destination Folder (new or empty dir)</label>
+            <input
+              className="input mono"
+              placeholder={joinChildPath(projectsRoot, migrateModal.project.name)}
+              value={migrateModal.targetFolderPath}
+              onChange={(e) =>
+                setMigrateModal({ ...migrateModal, targetFolderPath: e.target.value })
+              }
+            />
+            <label className="stat-label">Project Display Name (optional rename)</label>
+            <input
+              className="input"
+              value={migrateModal.newName}
+              onChange={(e) =>
+                setMigrateModal({ ...migrateModal, newName: e.target.value })
+              }
+            />
+            <label className="stat-label">Source Folder Handling (after SHA-256 verification)</label>
+            <select
+              className="select"
+              value={migrateModal.sourceMode}
+              onChange={(e) =>
+                setMigrateModal({
+                  ...migrateModal,
+                  sourceMode: e.target.value as MigrateSourceMode,
+                })
+              }
+            >
+              <option value="keep_source">Keep Original Source Folder (Safest)</option>
+              <option value="leave_junction">Replace Source with NTFS Junction → Target</option>
+              <option value="delete_source">Delete Original Source Folder After Verify</option>
+            </select>
+            <div className="stat-label">
+              Preserves .git, .agents, hidden files, empty folders, timestamps, .agents/skills/* NTFS Junctions, and syncs conversation_summaries.db workspace_uris.
+            </div>
+            <div className="toolbar" style={{ justifyContent: 'flex-end' }}>
+              <button
+                className="btn primary"
+                disabled={busy || !migrateModal.targetFolderPath.trim()}
+                onClick={async () => {
+                  await onMigrateProject({
+                    projectId: migrateModal.project.id,
+                    targetFolderPath: migrateModal.targetFolderPath.trim(),
+                    sourceMode: migrateModal.sourceMode,
+                    newName:
+                      migrateModal.newName.trim() &&
+                      migrateModal.newName.trim() !== migrateModal.project.name
+                        ? migrateModal.newName.trim()
+                        : undefined,
+                  });
+                  setMigrateModal(null);
+                }}
+              >
+                Migrate Project
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Edit / Rename Project Modal (with Auto-Migrate on Path Change) */}
+      {editProjectModal && (() => {
+        const curPath = editProjectModal.project.workspacePaths[0] || '';
+        const targetTrimmed = editProjectModal.targetFolderPath.trim();
+        const pathChanged =
+          Boolean(targetTrimmed) && normalizePathCmp(targetTrimmed) !== normalizePathCmp(curPath);
+        const parentBase = curPath ? getParentDir(curPath) : projectsRoot;
+
+        return (
+          <div className="modal-backdrop" onClick={() => setEditProjectModal(null)}>
+            <div className="modal-box" onClick={(e) => e.stopPropagation()}>
+              <div className="card-header">
+                <span>Edit / Rename Project</span>
+                <button className="btn sm" onClick={() => setEditProjectModal(null)}>
+                  Cancel
+                </button>
+              </div>
+              <label className="stat-label">Project Name</label>
+              <input
+                className="input"
+                value={editProjectModal.name}
+                onChange={(e) => {
+                  const nextName = e.target.value;
+                  setEditProjectModal({
+                    ...editProjectModal,
+                    name: nextName,
+                    targetFolderPath: editProjectModal.renameFolderWithName
+                      ? joinChildPath(parentBase, nextName)
+                      : editProjectModal.targetFolderPath,
+                  });
+                }}
+              />
+              {curPath && (
+                <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+                  <input
+                    type="checkbox"
+                    checked={editProjectModal.renameFolderWithName}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      setEditProjectModal({
+                        ...editProjectModal,
+                        renameFolderWithName: checked,
+                        targetFolderPath: checked
+                          ? joinChildPath(parentBase, editProjectModal.name)
+                          : curPath,
+                      });
+                    }}
+                  />
+                  Also rename folder on disk to match new project name
+                </label>
+              )}
+              <label className="stat-label">Workspace Folder Path</label>
+              <input
+                className="input mono"
+                value={editProjectModal.targetFolderPath}
+                onChange={(e) =>
+                  setEditProjectModal({
+                    ...editProjectModal,
+                    targetFolderPath: e.target.value,
+                    renameFolderWithName: false,
+                  })
+                }
+              />
+
+              {pathChanged && (
+                <div className="card" style={{ padding: 10 }}>
+                  <div className="badge info">Path Changed — Migration Options</div>
+                  <label className="stat-label">Action for changed path</label>
+                  <select
+                    className="select"
+                    value={editProjectModal.pathChangeMode}
+                    onChange={(e) =>
+                      setEditProjectModal({
+                        ...editProjectModal,
+                        pathChangeMode: e.target.value as 'migrate' | 'rebind_only',
+                      })
+                    }
+                  >
+                    <option value="migrate">
+                      Migrate folder contents intact to new path (copy + verify + sync DB)
+                    </option>
+                    <option value="rebind_only">
+                      Rebind path only (folder already moved on disk)
+                    </option>
+                  </select>
+                  {editProjectModal.pathChangeMode === 'migrate' && (
+                    <>
+                      <label className="stat-label">Source Folder Handling</label>
+                      <select
+                        className="select"
+                        value={editProjectModal.sourceMode}
+                        onChange={(e) =>
+                          setEditProjectModal({
+                            ...editProjectModal,
+                            sourceMode: e.target.value as MigrateSourceMode,
+                          })
+                        }
+                      >
+                        <option value="keep_source">Keep Original Source Folder (Safest)</option>
+                        <option value="leave_junction">
+                          Replace Source with NTFS Junction → Target
+                        </option>
+                        <option value="delete_source">
+                          Delete Original Source Folder After Verify
+                        </option>
+                      </select>
+                    </>
+                  )}
+                </div>
+              )}
+
+              <div className="toolbar" style={{ justifyContent: 'flex-end' }}>
+                <button
+                  className="btn primary"
+                  disabled={
+                    busy ||
+                    !editProjectModal.name.trim() ||
+                    (pathChanged && isProtectedPathClient(targetTrimmed, projectsRoot))
+                  }
+                  onClick={async () => {
+                    await onRenameUpdateProject({
+                      projectId: editProjectModal.project.id,
+                      name: editProjectModal.name.trim(),
+                      targetFolderPath: pathChanged ? targetTrimmed : undefined,
+                      pathChangeMode: pathChanged ? editProjectModal.pathChangeMode : undefined,
+                      sourceMode:
+                        pathChanged && editProjectModal.pathChangeMode === 'migrate'
+                          ? editProjectModal.sourceMode
+                          : undefined,
+                    });
+                    setEditProjectModal(null);
+                  }}
+                >
+                  {pathChanged
+                    ? editProjectModal.pathChangeMode === 'migrate'
+                      ? 'Save & Migrate Folder'
+                      : 'Save & Rebind Path'
+                    : 'Save Project Name'}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Delete Empty Project Confirmation Modal */}
+      {deleteProjectModal && (() => {
+        const wsPath = deleteProjectModal.project.workspacePaths[0] || '';
+        const folderProtected = !wsPath || isProtectedPathClient(wsPath, projectsRoot);
+        return (
+          <div className="modal-backdrop" onClick={() => setDeleteProjectModal(null)}>
+            <div className="modal-box" onClick={(e) => e.stopPropagation()}>
+              <div className="card-header">
+                <span>Delete Project</span>
+                <button className="btn sm" onClick={() => setDeleteProjectModal(null)}>
+                  Cancel
+                </button>
+              </div>
+              <div className="banner warning">
+                This project has 0 conversations. By default, only its ~/.gemini/config/projects/ registration is removed and files on disk remain untouched.
+              </div>
+              {wsPath && (
+                <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+                  <input
+                    type="checkbox"
+                    disabled={folderProtected}
+                    checked={!folderProtected && deleteProjectModal.deleteFolderFromDisk}
+                    onChange={(e) =>
+                      setDeleteProjectModal({
+                        ...deleteProjectModal,
+                        deleteFolderFromDisk: e.target.checked,
+                      })
+                    }
+                  />
+                  Also delete workspace folder from disk ({wsPath})
+                </label>
+              )}
+              {folderProtected && wsPath && (
+                <div className="stat-label">
+                  Disk deletion disabled: folder is protected ({wsPath}).
+                </div>
+              )}
+              <div className="stat-label">
+                Type <strong>{deleteProjectModal.project.name}</strong> to confirm:
+              </div>
+              <input
+                className="input"
+                value={deleteProjectModal.confirmInput}
+                onChange={(e) =>
+                  setDeleteProjectModal({
+                    ...deleteProjectModal,
+                    confirmInput: e.target.value,
+                  })
+                }
+              />
+              <div className="toolbar" style={{ justifyContent: 'flex-end' }}>
+                <button
+                  className="btn danger"
+                  disabled={
+                    busy ||
+                    deleteProjectModal.confirmInput.trim() !== deleteProjectModal.project.name
+                  }
+                  onClick={async () => {
+                    await onDeleteProject({
+                      projectId: deleteProjectModal.project.id,
+                      confirmName: deleteProjectModal.confirmInput.trim(),
+                      deleteFolderFromDisk:
+                        !folderProtected && deleteProjectModal.deleteFolderFromDisk,
+                    });
+                    setSelectedProjectId('ALL');
+                    setDeleteProjectModal(null);
+                  }}
+                >
+                  Delete Project
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Backup Conversation / Project Modal */}
+      {backupModal && (
+        <div className="modal-backdrop" onClick={() => setBackupModal(null)}>
+          <div className="modal-box" onClick={(e) => e.stopPropagation()}>
+            <div className="card-header">
+              <span>
+                Backup {backupModal.kind === 'project' ? 'Project' : 'Conversation'}
+              </span>
+              <button className="btn sm" onClick={() => setBackupModal(null)}>
+                Cancel
+              </button>
+            </div>
+            <div className="stat-label">
+              Target: <strong>{backupModal.targetName}</strong>
+            </div>
+            <label className="stat-label">Archive Format</label>
+            <select
+              className="select"
+              value={backupModal.format}
+              onChange={(e) =>
+                setBackupModal({ ...backupModal, format: e.target.value as BackupFormat })
+              }
+            >
+              <option value="zip">.zip (Windows bsdtar)</option>
+              <option value="tar.gz">.tar.gz (Gzipped Tarball)</option>
+            </select>
+            <label className="stat-label">Output Directory (optional override)</label>
+            <input
+              className="input mono"
+              placeholder={backupRoot}
+              value={backupModal.outputDir}
+              onChange={(e) =>
+                setBackupModal({ ...backupModal, outputDir: e.target.value })
+              }
+            />
+            {backupModal.kind === 'project' && (
+              <>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+                  <input
+                    type="checkbox"
+                    checked={backupModal.includeWorkspace}
+                    onChange={(e) =>
+                      setBackupModal({
+                        ...backupModal,
+                        includeWorkspace: e.target.checked,
+                      })
+                    }
+                  />
+                  Include full project workspace folder
+                </label>
+                {backupModal.includeWorkspace && (
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+                    <input
+                      type="checkbox"
+                      checked={backupModal.excludeHeavyBuildDirs}
+                      onChange={(e) =>
+                        setBackupModal({
+                          ...backupModal,
+                          excludeHeavyBuildDirs: e.target.checked,
+                        })
+                      }
+                    />
+                    Exclude heavy build/dependency folders (node_modules, .venv, dist, target)
+                  </label>
+                )}
+              </>
+            )}
+            <div className="toolbar" style={{ justifyContent: 'flex-end' }}>
+              <button
+                className="btn primary"
+                disabled={busy}
+                onClick={async () => {
+                  const out = backupModal.outputDir.trim() || undefined;
+                  if (backupModal.kind === 'conversation') {
+                    await onBackupConversation({
+                      conversationId: backupModal.targetId,
+                      format: backupModal.format,
+                      outputDir: out,
+                    });
+                  } else {
+                    await onBackupProject({
+                      projectId: backupModal.targetId,
+                      format: backupModal.format,
+                      includeWorkspace: backupModal.includeWorkspace,
+                      excludeHeavyBuildDirs: backupModal.excludeHeavyBuildDirs,
+                      outputDir: out,
+                    });
+                  }
+                  setBackupModal(null);
+                }}
+              >
+                Create Compressed Backup
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Backups History & Default Folder Modal */}
+      {showBackupsModal && (
+        <div className="modal-backdrop" onClick={() => setShowBackupsModal(false)}>
+          <div
+            className="modal-box"
+            style={{ maxWidth: 720 }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="card-header">
+              <span>Compressed Backups ({backups.length})</span>
+              <button className="btn sm" onClick={() => setShowBackupsModal(false)}>
+                Close
+              </button>
+            </div>
+            <div className="list-row" style={{ padding: '6px 8px' }}>
+              <span className="stat-label mono truncate" style={{ flex: 1 }}>
+                Default Backups Root: {backupRoot}
+              </span>
+              <button
+                className="btn sm"
+                onClick={() => {
+                  setShowBackupsModal(false);
+                  onOpenConfig();
+                }}
+              >
+                <Settings size={11} /> Configure
+              </button>
+            </div>
+            <div className="list-stack">
+              {backups.map((b) => (
+                <div key={b.id} className="list-row">
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      <strong>{b.targetName}</strong>
+                      <span className="badge info">{b.kind}</span>
+                      <span className="badge">{b.format}</span>
+                      {b.includesWorkspace && <span className="badge success">+Workspace</span>}
+                      {!b.fileStillExists && <span className="badge danger">Missing on Disk</span>}
+                    </div>
+                    <div className="stat-label mono truncate">{b.archivePath}</div>
+                    <div className="stat-label mono">
+                      {b.itemCount} files &middot; SHA-256: {b.sha256.slice(0, 12)}... &middot;{' '}
+                      {formatTimeAgo(b.createdAt)}
+                    </div>
+                  </div>
+                  <span className="badge warning tabular">{formatBytes(b.bytes)}</span>
+                </div>
+              ))}
+              {backups.length === 0 && (
+                <div className="stat-label">No compressed backups created yet.</div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Transcript Preview Modal */}
+      {transcriptConv && (
+        <div className="modal-backdrop" onClick={() => setTranscriptConv(null)}>
+          <div
+            className="modal-box"
+            style={{ maxWidth: 760 }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="card-header">
+              <span className="truncate">Transcript: {transcriptConv.title}</span>
+              <button className="btn sm" onClick={() => setTranscriptConv(null)}>
+                Close
+              </button>
+            </div>
+            <div className="toolbar">
+              <input
+                className="input"
+                style={{ flex: 1 }}
+                placeholder="Filter transcript steps..."
+                value={transcriptQuery}
+                onChange={(e) => setTranscriptQuery(e.target.value)}
+              />
+              <button
+                className="btn sm primary"
+                disabled={transcriptLoading}
+                onClick={() => openTranscript(transcriptConv, 0, transcriptQuery)}
+              >
+                Search
+              </button>
+            </div>
+            {transcriptLoading && <div className="stat-label">Loading transcript.jsonl...</div>}
+            {transcript && !transcriptLoading && (
+              <>
+                <div className="stat-label mono">
+                  Showing {transcript.offset + 1}–
+                  {Math.min(transcript.offset + transcript.steps.length, transcript.totalLines)} of{' '}
+                  {transcript.totalLines} matching steps
+                </div>
+                <div className="list-stack">
+                  {transcript.steps.map((s) => (
+                    <div key={`${s.stepIndex}-${s.createdAt}`} className="transcript-step">
+                      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6 }}>
+                        <span className="badge info">
+                          #{s.stepIndex} &middot; {s.source} &middot; {s.type}
+                        </span>
+                        <span className="stat-label mono">{s.createdAt || ''}</span>
+                      </div>
+                      {s.content && <pre className="transcript-content">{s.content}</pre>}
+                      {s.toolCalls.length > 0 && (
+                        <div className="stat-label mono">
+                          Tools: {s.toolCalls.map((t) => `${t.name}(${t.argsPreview})`).join(', ')}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+                <div className="toolbar" style={{ justifyContent: 'space-between' }}>
+                  <button
+                    className="btn sm"
+                    disabled={transcript.offset <= 0 || transcriptLoading}
+                    onClick={() =>
+                      openTranscript(
+                        transcriptConv,
+                        Math.max(0, transcript.offset - transcript.limit),
+                        transcriptQuery,
+                      )
+                    }
+                  >
+                    Previous
+                  </button>
+                  <button
+                    className="btn sm"
+                    disabled={
+                      transcript.offset + transcript.limit >= transcript.totalLines ||
+                      transcriptLoading
+                    }
+                    onClick={() =>
+                      openTranscript(
+                        transcriptConv,
+                        transcript.offset + transcript.limit,
+                        transcriptQuery,
+                      )
+                    }
+                  >
+                    Next
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Rename / Tag Modal */}
+      {editModal && (
+        <div className="modal-backdrop" onClick={() => setEditModal(null)}>
+          <div className="modal-box" onClick={(e) => e.stopPropagation()}>
+            <div className="card-header">
+              <span>Rename &amp; Tag Conversation</span>
+              <button className="btn sm" onClick={() => setEditModal(null)}>
+                Cancel
+              </button>
+            </div>
+            <label className="stat-label">Title</label>
+            <input
+              className="input"
+              value={editModal.title}
+              onChange={(e) => setEditModal({ ...editModal, title: e.target.value })}
+            />
+            <label className="stat-label">Tags (comma-separated)</label>
+            <input
+              className="input"
+              value={editModal.tags}
+              onChange={(e) => setEditModal({ ...editModal, tags: e.target.value })}
+            />
+            <div className="toolbar" style={{ justifyContent: 'flex-end' }}>
+              <button
+                className="btn primary"
+                disabled={busy}
+                onClick={async () => {
+                  const tags = editModal.tags
+                    .split(',')
+                    .map((s) => s.trim())
+                    .filter(Boolean);
+                  await onUpdateConversation(editModal.conv.id, {
+                    title: editModal.title.trim(),
+                    tags,
+                  });
+                  setEditModal(null);
+                }}
+              >
+                Save Changes
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Fork Modal */}
+      {forkModal && (
+        <div className="modal-backdrop" onClick={() => setForkModal(null)}>
+          <div className="modal-box" onClick={(e) => e.stopPropagation()}>
+            <div className="card-header">
+              <span>Fork Conversation Across Projects</span>
+              <button className="btn sm" onClick={() => setForkModal(null)}>
+                Cancel
+              </button>
+            </div>
+            <div className="stat-label mono">Source: {forkModal.conv.id}</div>
+            <label className="stat-label">Target Project</label>
+            <select
+              className="select"
+              value={forkModal.targetProjectId}
+              onChange={(e) => setForkModal({ ...forkModal, targetProjectId: e.target.value })}
+            >
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} ({p.workspacePaths[0] || p.id})
+                </option>
+              ))}
+            </select>
+            <label className="stat-label">New Conversation Title</label>
+            <input
+              className="input"
+              value={forkModal.newTitle}
+              onChange={(e) => setForkModal({ ...forkModal, newTitle: e.target.value })}
+            />
+            <label className="stat-label">Tags (comma-separated)</label>
+            <input
+              className="input"
+              value={forkModal.tags}
+              onChange={(e) => setForkModal({ ...forkModal, tags: e.target.value })}
+            />
+            <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+              <input
+                type="checkbox"
+                checked={forkModal.copyPlans}
+                onChange={(e) => setForkModal({ ...forkModal, copyPlans: e.target.checked })}
+              />
+              Also copy all Markdown plans, scratch/** &amp; recordings into new brain/ folder
+            </label>
+            <div className="toolbar" style={{ justifyContent: 'flex-end' }}>
+              <button
+                className="btn primary"
+                disabled={busy}
+                onClick={async () => {
+                  const tags = forkModal.tags
+                    .split(',')
+                    .map((s) => s.trim())
+                    .filter(Boolean);
+                  await onForkConversation({
+                    sourceConversationId: forkModal.conv.id,
+                    targetProjectId: forkModal.targetProjectId,
+                    newTitle: forkModal.newTitle,
+                    tags,
+                    copyPlansAndScratch: forkModal.copyPlans,
+                  });
+                  setForkModal(null);
+                }}
+              >
+                Create Forked Conversation
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Confirmation Modal */}
+      {deleteModal && (
+        <div className="modal-backdrop" onClick={() => setDeleteModal(null)}>
+          <div className="modal-box" onClick={(e) => e.stopPropagation()}>
+            <div className="card-header">
+              <span>Confirm Permanent Deletion</span>
+              <button className="btn sm" onClick={() => setDeleteModal(null)}>
+                Cancel
+              </button>
+            </div>
+            <div className="banner danger">
+              {lsConnected && deleteModal.conv.source !== 'orphan'
+                ? 'This permanently deletes the conversation via ConversationService.DeleteConversation.'
+                : 'Live ConversationService is unavailable in this MCP subprocess: deleting locally removes SQLite rows + disk files now, but Antigravity\'s running summary cache (agyhub_summaries_proto.pb) will restore an empty "Ghost" entry on restart unless deleted via the Side Panel (+) chat agent or Antigravity\'s sidebar (... → Delete).'}
+            </div>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+              <input
+                type="checkbox"
+                checked={deleteModal.createBackupFirst}
+                onChange={(e) =>
+                  setDeleteModal({
+                    ...deleteModal,
+                    createBackupFirst: e.target.checked,
+                  })
+                }
+              />
+              Create compressed .zip backup before deleting (recommended)
+            </label>
+            <div className="toolbar" style={{ justifyContent: 'space-between' }}>
+              <span className="stat-label">
+                Type <span className="mono">{deleteModal.conv.id}</span> to confirm:
+              </span>
+              <button
+                className="btn sm"
+                type="button"
+                onClick={() =>
+                  setDeleteModal({
+                    ...deleteModal,
+                    confirmInput: deleteModal.conv.id,
+                  })
+                }
+              >
+                Fill ID
+              </button>
+            </div>
+            <input
+              className="input mono"
+              value={deleteModal.confirmInput}
+              onChange={(e) =>
+                setDeleteModal({ ...deleteModal, confirmInput: e.target.value })
+              }
+            />
+            <div className="toolbar" style={{ justifyContent: 'flex-end' }}>
+              {!lsConnected && canSendMessage && onRequestLiveDeleteViaChat && (
+                <button
+                  className="btn primary"
+                  disabled={busy || deleteModal.confirmInput.trim() !== deleteModal.conv.id}
+                  onClick={async () => {
+                    await onRequestLiveDeleteViaChat(
+                      deleteModal.conv,
+                      deleteModal.createBackupFirst,
+                    );
+                    setDeleteModal(null);
+                  }}
+                >
+                  Delete via Live Chat Agent (Recommended)
+                </button>
+              )}
+              <button
+                className="btn danger"
+                disabled={busy || deleteModal.confirmInput.trim() !== deleteModal.conv.id}
+                onClick={async () => {
+                  await onDeleteConversation(
+                    deleteModal.conv.id,
+                    deleteModal.confirmInput.trim(),
+                    deleteModal.createBackupFirst,
+                  );
+                  setDeleteModal(null);
+                }}
+              >
+                {lsConnected && deleteModal.conv.source !== 'orphan'
+                  ? 'Delete Permanently'
+                  : 'Delete Local Files'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Bulk Delete Modal */}
+      {bulkDeleteModal && (() => {
+        const expectedPhrase = `DELETE ${selectedUniqueConvs.length}`;
+        const runningCount = selectedUniqueConvs.filter(
+          (c) => c.runState === 'RUN_STATE_RUNNING',
+        ).length;
+        const confirmed = bulkDeleteModal.confirmInput.trim() === expectedPhrase;
+
+        return (
+          <div className="modal-backdrop" onClick={() => setBulkDeleteModal(null)}>
+            <div
+              className="modal-box"
+              style={{ maxWidth: 640 }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="card-header">
+                <span>Bulk Delete {selectedUniqueConvs.length} Unique Conversations</span>
+                <button className="btn sm" onClick={() => setBulkDeleteModal(null)}>
+                  Cancel
+                </button>
+              </div>
+              <div className="banner danger">
+                {lsConnected
+                  ? 'Permanently deletes all selected idle conversations via ConversationService.'
+                  : 'Live ConversationService is unavailable in this MCP subprocess: local deletion removes SQLite rows (with .bak) and disk files now, while Antigravity\'s running summary cache may restore empty Ghost entries on restart unless deleted via the Side Panel (+) chat agent.'}
+              </div>
+              {runningCount > 0 && (
+                <div className="banner warning">
+                  {runningCount} actively running (RUN_STATE_RUNNING) conversation(s) will be skipped automatically.
+                </div>
+              )}
+              <div
+                className="list-stack"
+                style={{ maxHeight: 180, overflow: 'auto', padding: 4 }}
+              >
+                {selectedUniqueConvs.map((c) => (
+                  <div key={c.id} className="list-row">
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div className="truncate" style={{ fontWeight: 600 }}>
+                        {c.title}
+                      </div>
+                      <div className="stat-label mono truncate">{c.id}</div>
+                    </div>
+                    <span className="badge warning tabular">{formatBytes(c.totalBytes)}</span>
+                  </div>
+                ))}
+              </div>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+                <input
+                  type="checkbox"
+                  checked={bulkDeleteModal.createBackupFirst}
+                  onChange={(e) =>
+                    setBulkDeleteModal({
+                      ...bulkDeleteModal,
+                      createBackupFirst: e.target.checked,
+                    })
+                  }
+                />
+                Create compressed .zip backups before deleting (recommended &middot;{' '}
+                {formatBytes(selectedTotalBytes)})
+              </label>
+              <div className="stat-label">
+                Type <span className="mono">{expectedPhrase}</span> to confirm:
+              </div>
+              <input
+                className="input mono"
+                placeholder={expectedPhrase}
+                value={bulkDeleteModal.confirmInput}
+                onChange={(e) =>
+                  setBulkDeleteModal({ ...bulkDeleteModal, confirmInput: e.target.value })
+                }
+              />
+              <div className="toolbar" style={{ justifyContent: 'flex-end' }}>
+                {!lsConnected && canSendMessage && onRequestBulkLiveDeleteViaChat && (
+                  <button
+                    className="btn primary"
+                    disabled={busy || !confirmed || selectedUniqueConvs.length === 0}
+                    onClick={async () => {
+                      await onRequestBulkLiveDeleteViaChat(
+                        selectedUniqueConvs,
+                        bulkDeleteModal.createBackupFirst,
+                      );
+                      setSelectedConvIds(new Set());
+                      setBulkDeleteModal(null);
+                    }}
+                  >
+                    Delete All via Live Chat Agent (Recommended)
+                  </button>
+                )}
+                <button
+                  className="btn danger"
+                  disabled={busy || !confirmed || selectedUniqueConvs.length === 0}
+                  onClick={async () => {
+                    await onBulkDeleteConversations(
+                      selectedUniqueConvs.map((c) => c.id),
+                      bulkDeleteModal.confirmInput.trim(),
+                      bulkDeleteModal.createBackupFirst,
+                    );
+                    setSelectedConvIds(new Set());
+                    setBulkDeleteModal(null);
+                  }}
+                >
+                  {lsConnected ? 'Bulk Delete Permanently' : 'Bulk Delete Local Files'}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Bulk Move Modal */}
+      {bulkMoveModal && (
+        <div className="modal-backdrop" onClick={() => setBulkMoveModal(null)}>
+          <div className="modal-box" onClick={(e) => e.stopPropagation()}>
+            <div className="card-header">
+              <span>Bulk Move {selectedUniqueConvs.length} Conversations</span>
+              <button className="btn sm" onClick={() => setBulkMoveModal(null)}>
+                Cancel
+              </button>
+            </div>
+            <label className="stat-label">Target Project</label>
+            <select
+              className="select"
+              value={bulkMoveModal.targetProjectId}
+              onChange={(e) =>
+                setBulkMoveModal({ ...bulkMoveModal, targetProjectId: e.target.value })
+              }
+            >
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} ({p.workspacePaths[0] || p.id})
+                </option>
+              ))}
+            </select>
+            <label className="stat-label">Move Mode</label>
+            <select
+              className="select"
+              value={bulkMoveModal.mode}
+              onChange={(e) =>
+                setBulkMoveModal({
+                  ...bulkMoveModal,
+                  mode: e.target.value as MoveConversationMode,
+                })
+              }
+            >
+              <option value="safe_rehome" disabled={!lsConnected && !canSendMessage}>
+                Fork as New Chat in Target (Copies brain/ docs only — empty chat history{!lsConnected && canSendMessage ? ' via Side Panel' : ''})
+              </option>
+              <option value="rebind_sqlite">
+                Move Existing Conversations (Keep all chat messages &amp; UUIDs; update SQLite &amp; trajectory metadata)
+              </option>
+            </select>
+            {bulkMoveModal.mode === 'safe_rehome' ? (
+              <>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+                  <input
+                    type="checkbox"
+                    checked={bulkMoveModal.copyPlansAndScratch}
+                    onChange={(e) =>
+                      setBulkMoveModal({ ...bulkMoveModal, copyPlansAndScratch: e.target.checked })
+                    }
+                  />
+                  Copy all Markdown plans, scratch/**, .user_uploaded/** &amp; recordings recursively
+                </label>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+                  <input
+                    type="checkbox"
+                    disabled={bulkMoveModal.deleteOriginal}
+                    checked={bulkMoveModal.archiveOriginal && !bulkMoveModal.deleteOriginal}
+                    onChange={(e) =>
+                      setBulkMoveModal({ ...bulkMoveModal, archiveOriginal: e.target.checked })
+                    }
+                  />
+                  Archive original conversations after moving
+                </label>
+                {!lsConnected && canSendMessage && onRequestLiveMoveViaChat && (
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+                    <input
+                      type="checkbox"
+                      checked={bulkMoveModal.deleteOriginal}
+                      onChange={(e) =>
+                        setBulkMoveModal({ ...bulkMoveModal, deleteOriginal: e.target.checked })
+                      }
+                    />
+                    Permanently delete original conversations instead of archiving
+                  </label>
+                )}
+              </>
+            ) : (
+              <div className="banner warning">
+                Preserves all chat messages and UUIDs across summary DBs + protobuf trajectory metadata. If Antigravity is running, close Antigravity or re-run if its session cache reverts on exit.
+              </div>
+            )}
+            <div className="toolbar" style={{ justifyContent: 'flex-end' }}>
+              {bulkMoveModal.mode === 'safe_rehome' && !lsConnected && canSendMessage && onRequestLiveMoveViaChat ? (
+                <button
+                  className="btn primary"
+                  disabled={busy}
+                  onClick={async () => {
+                    const targetProj = projects.find((p) => p.id === bulkMoveModal.targetProjectId);
+                    if (!targetProj) return;
+                    await onRequestLiveMoveViaChat({
+                      convs: selectedUniqueConvs,
+                      targetProject: targetProj,
+                      copyPlansAndScratch: bulkMoveModal.copyPlansAndScratch,
+                      archiveOriginal: bulkMoveModal.archiveOriginal,
+                      deleteOriginal: bulkMoveModal.deleteOriginal,
+                    });
+                    setSelectedConvIds(new Set());
+                    setBulkMoveModal(null);
+                  }}
+                >
+                  Move {selectedUniqueConvs.length} via Live Chat Agent (Recommended)
+                </button>
+              ) : (
+                <button
+                  className="btn primary"
+                  disabled={busy}
+                  onClick={async () => {
+                    await onBulkMoveConversations({
+                      conversationIds: selectedUniqueConvs.map((c) => c.id),
+                      targetProjectId: bulkMoveModal.targetProjectId,
+                      mode: bulkMoveModal.mode,
+                      archiveOriginal: bulkMoveModal.archiveOriginal,
+                      copyPlansAndScratch: bulkMoveModal.copyPlansAndScratch,
+                    });
+                    setSelectedConvIds(new Set());
+                    setBulkMoveModal(null);
+                  }}
+                >
+                  Move {selectedUniqueConvs.length} Conversations
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Bulk Backup Modal */}
+      {bulkBackupModal && (
+        <div className="modal-backdrop" onClick={() => setBulkBackupModal(null)}>
+          <div className="modal-box" onClick={(e) => e.stopPropagation()}>
+            <div className="card-header">
+              <span>Bulk Backup {selectedUniqueConvs.length} Conversations</span>
+              <button className="btn sm" onClick={() => setBulkBackupModal(null)}>
+                Cancel
+              </button>
+            </div>
+            <label className="stat-label">Archive Format</label>
+            <select
+              className="select"
+              value={bulkBackupModal.format}
+              onChange={(e) =>
+                setBulkBackupModal({
+                  ...bulkBackupModal,
+                  format: e.target.value as BackupFormat,
+                })
+              }
+            >
+              <option value="zip">.zip (Windows bsdtar)</option>
+              <option value="tar.gz">.tar.gz (Gzipped Tarball)</option>
+            </select>
+            <label className="stat-label">Output Directory (optional override)</label>
+            <input
+              className="input mono"
+              placeholder={backupRoot}
+              value={bulkBackupModal.outputDir}
+              onChange={(e) =>
+                setBulkBackupModal({ ...bulkBackupModal, outputDir: e.target.value })
+              }
+            />
+            <div className="toolbar" style={{ justifyContent: 'flex-end' }}>
+              <button
+                className="btn primary"
+                disabled={busy}
+                onClick={async () => {
+                  await onBulkBackupConversations({
+                    conversationIds: selectedUniqueConvs.map((c) => c.id),
+                    format: bulkBackupModal.format,
+                    outputDir: bulkBackupModal.outputDir.trim() || undefined,
+                  });
+                  setSelectedConvIds(new Set());
+                  setBulkBackupModal(null);
+                }}
+              >
+                Backup {selectedUniqueConvs.length} Conversations
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

@@ -1,0 +1,267 @@
+export type TabId = 'dashboard' | 'projects' | 'vault' | 'artifacts' | 'config';
+
+export type ArchiveMode = 'move_index' | 'copy_only' | 'move_symlink';
+
+export type MoveConversationMode = 'safe_rehome' | 'rebind_sqlite';
+
+export type MigrateSourceMode = 'keep_source' | 'delete_source' | 'leave_junction';
+
+export type BackupFormat = 'zip' | 'tar.gz';
+
+export type CustomDirectoryRole = 'storage' | 'workspace' | 'backups' | 'archive' | 'custom';
+
+export interface CustomDirectoryEntry {
+  id: string;
+  label: string;
+  path: string;
+  role: CustomDirectoryRole;
+  scanOnDashboard: boolean;
+}
+
+export interface CustomDirectoryStatus extends CustomDirectoryEntry {
+  exists: boolean;
+  bytes: number;
+  fileCount: number;
+}
+
+export interface DirectoryDefaultsPreset {
+  geminiRoot: string;
+  vaultRoot: string;
+  projectsRoot: string;
+  backupRoot: string;
+}
+
+export interface PluginConfig {
+  geminiRoot?: string;
+  vaultRoot: string;
+  projectsRoot: string;
+  backupRoot: string;
+  defaultArchiveMode: ArchiveMode;
+  workspaceBookmarks: string[];
+  writeArchivedMarkers: boolean;
+  customDirectories: CustomDirectoryEntry[];
+}
+
+export interface UnregisteredProjectFolder {
+  name: string;
+  fullPath: string;
+  fileCount: number;
+}
+
+export interface BackupRecord {
+  id: string;
+  kind: 'conversation' | 'project';
+  targetId: string;
+  targetName: string;
+  format: BackupFormat;
+  archivePath: string;
+  bytes: number;
+  sha256: string;
+  includesWorkspace: boolean;
+  itemCount: number;
+  createdAt: string;
+  fileStillExists: boolean;
+}
+
+export interface DriveUsage {
+  letter: string;
+  label: string;
+  freeBytes: number;
+  totalBytes: number;
+}
+
+export interface DirectoryUsage {
+  key: string;
+  label: string;
+  path: string;
+  bytes: number;
+  itemCount: number;
+  exists: boolean;
+}
+
+export interface ProjectSummary {
+  id: string;
+  name: string;
+  workspacePaths: string[];
+  folderUris: string[];
+  conversationCount: number;
+  totalBytes: number;
+  isVirtual: boolean;
+}
+
+export interface ConversationEntry {
+  id: string;
+  source: 'antigravity' | 'antigravity-cli' | 'orphan';
+  projectId: string;
+  projectName: string;
+  workspacePath: string | null;
+  title: string;
+  preview: string;
+  tags: string[];
+  archived: boolean;
+  pinned: boolean;
+  starred: boolean;
+  runState: string;
+  stepCount: number;
+  createdAt: string | null;
+  updatedAt: string | null;
+  brainPath: string | null;
+  brainBytes: number;
+  recordingBytes: number;
+  dbBytes: number;
+  totalBytes: number;
+  hasTranscript: boolean;
+  artifactCount: number;
+  isGhost?: boolean;
+  isGarbageStub?: boolean;
+}
+
+export interface GarbageReport {
+  ghostIds: string[];
+  protoCacheHits: number;
+  deadLocks: string[];
+  staleBackups: string[];
+  staleBackupBytes: number;
+  orphanIds: string[];
+  orphanBytes: number;
+}
+
+export interface CleanGarbageResult {
+  removedGhostIds: string[];
+  protoCacheEntriesRemoved: number;
+  removedLocks: number;
+  removedBackups: number;
+  removedOrphans: string[];
+  bytesFreed: number;
+}
+
+export interface TranscriptStep {
+  stepIndex: number;
+  source: string;
+  type: string;
+  status: string;
+  createdAt: string | null;
+  content: string;
+  toolCalls: Array<{ name: string; argsPreview: string }>;
+  truncated: boolean;
+}
+
+export interface TranscriptPreviewResult {
+  conversationId: string;
+  transcriptPath: string | null;
+  totalLines: number;
+  offset: number;
+  limit: number;
+  steps: TranscriptStep[];
+}
+
+export interface VaultSkillItem {
+  name: string;
+  vaultPath: string;
+  hasSkillMd: boolean;
+  description: string;
+  bytes: number;
+  linkedGlobal: boolean;
+  linkedWorkspaces: string[];
+}
+
+export interface InstalledSkillEntry {
+  name: string;
+  scope: 'global' | 'workspace';
+  scopePath: string;
+  fullPath: string;
+  kind: 'vault_junction' | 'skillshare_junction' | 'external_junction' | 'local_dir' | 'file';
+  targetPath: string | null;
+  targetExists: boolean;
+  hasSkillMd: boolean;
+  protected: boolean;
+  protectionReason: string | null;
+  bytes: number;
+}
+
+export interface VaultSkillsOverview {
+  config: PluginConfig;
+  vaultExists: boolean;
+  vaultDrive: DriveUsage | null;
+  vaultSkills: VaultSkillItem[];
+  globalSkills: InstalledSkillEntry[];
+  workspaceSkills: InstalledSkillEntry[];
+  selectedWorkspace: string | null;
+}
+
+export type ArtifactCategory = 'plan' | 'script' | 'screenshot' | 'recording' | 'upload' | 'system';
+
+export interface ArtifactItem {
+  id: string;
+  conversationId: string;
+  conversationTitle: string;
+  projectId: string;
+  projectName: string;
+  source: 'antigravity' | 'antigravity-cli';
+  category: ArtifactCategory;
+  name: string;
+  relativePath: string;
+  fullPath: string;
+  bytes: number;
+  modifiedAt: string;
+  isSymlink: boolean;
+  symlinkTarget: string | null;
+  isProtected: boolean;
+  runState: string;
+  archivedRecordId: string | null;
+}
+
+export interface ArchivedManifestRecord {
+  id: string;
+  conversationId: string;
+  projectId: string;
+  projectName: string;
+  category: ArtifactCategory;
+  name: string;
+  originalPath: string;
+  vaultPath: string;
+  bytes: number;
+  sha256: string;
+  mode: ArchiveMode;
+  archivedAt: string;
+  restoredAt: string | null;
+  sourceStillExists: boolean;
+}
+
+export interface StorageOverview {
+  generatedAt: string;
+  geminiRoot: string;
+  config: PluginConfig;
+  lsConnected: boolean;
+  lsStatusMessage: string;
+  drives: DriveUsage[];
+  directories: DirectoryUsage[];
+  customDirectoryStatuses?: CustomDirectoryStatus[];
+  genericDefaults?: DirectoryDefaultsPreset;
+  autoDetectedDefaults?: DirectoryDefaultsPreset;
+  totalGeminiTrackedBytes: number;
+  projectCount: number;
+  conversationCount: number;
+  archivedManifestCount: number;
+  archivedManifestBytes: number;
+  vaultSkillsCount: number;
+  activeJunctionCount: number;
+  backupCount: number;
+  backupTotalBytes: number;
+  heaviestConversations: ConversationEntry[];
+  garbageReport?: GarbageReport;
+}
+
+export interface OpenManagerPayload {
+  initialTab: TabId;
+  selectedProjectId?: string;
+  selectedConversationId?: string;
+  overview: StorageOverview;
+  projects: ProjectSummary[];
+  conversations: ConversationEntry[];
+  vaultOverview: VaultSkillsOverview;
+  artifacts: ArtifactItem[];
+  archiveManifest: ArchivedManifestRecord[];
+  backups: BackupRecord[];
+  unregisteredFolders: UnregisteredProjectFolder[];
+}
