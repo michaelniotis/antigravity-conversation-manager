@@ -12,7 +12,9 @@ import {
   encodeWireFields,
   patchConversationSummaryProto,
   pruneSummariesProtoFile,
+  updateHubSummariesProto,
 } from '../src/server/protoPatch.js';
+import { copyBrainNative, rewriteBrainMarkdownLinks } from '../src/server/services/brainArtifacts.js';
 import { PluginStateStore } from '../src/server/state.js';
 import { ProjectsConversationsService } from '../src/server/services/projectsConversations.js';
 import { VaultSymlinksService } from '../src/server/services/vaultSymlinks.js';
@@ -493,7 +495,6 @@ describe('Project creation, SQLite rebind, folder migration, and compressed back
         path.join(
           env.paths.brainDir,
           newForkUuid,
-          `forked_from_${env.convId.slice(0, 8)}`,
           'scratch',
           'deep',
           'tool.py',
@@ -505,7 +506,6 @@ describe('Project creation, SQLite rebind, folder migration, and compressed back
         path.join(
           env.paths.brainDir,
           newForkUuid,
-          `forked_from_${env.convId.slice(0, 8)}`,
           '.user_uploaded',
           'spec.txt',
         ),
@@ -1350,5 +1350,106 @@ describe('In-place project and folder rename', () => {
         renameFolderOnDisk: true,
       }),
     ).toThrow(/already exists/i);
+  });
+
+  it('syncs agyhub_summaries_proto.pb via updateHubSummariesProto and rewrites brain artifacts natively', async () => {
+    const env = createFixtureEnv();
+    const svc = new ProjectsConversationsService(env.paths, env.state);
+    const oldWs = makeTempDir('agy-old-ws-');
+    const newWs = makeTempDir('agy-new-ws-');
+
+    const oldProj = svc.createProject({ name: 'OldWS', folderPath: oldWs });
+    const newProj = svc.createProject({ name: 'NewWS', folderPath: newWs });
+
+    // Seed an existing report in newWs and leave another missing
+    fs.mkdirSync(path.join(newWs, 'reports'), { recursive: true });
+    fs.writeFileSync(path.join(newWs, 'reports', 'Report 1.pdf'), 'pdf-bytes', 'utf8');
+
+    // Populate agyhub_summaries_proto.pb with an entry for env.convId
+    const hubProtoPath = path.join(env.paths.antigravityDir, 'agyhub_summaries_proto.pb');
+    const baseSummary = encodeWireFields([
+      { field: 1, wireType: 2, lenBytes: Buffer.from('Sample Test Conversation', 'utf8') },
+    ]);
+    const rawSummary = patchConversationSummaryProto(baseSummary, {
+      projectId: oldProj.id,
+      workspaceUri: oldProj.folderUris[0],
+    });
+    const entryBytes = encodeWireFields([
+      { field: 1, wireType: 2, lenBytes: Buffer.from(env.convId, 'utf8') },
+      { field: 2, wireType: 2, lenBytes: rawSummary },
+    ]);
+    fs.writeFileSync(
+      hubProtoPath,
+      encodeWireFields([{ field: 1, wireType: 2, lenBytes: entryBytes }]),
+    );
+
+    // Seed brain/<convId> with artifacts and .system_generated
+    const srcBrain = path.join(env.paths.brainDir, env.convId);
+    fs.mkdirSync(path.join(srcBrain, '.system_generated', 'logs'), { recursive: true });
+    fs.mkdirSync(path.join(srcBrain, 'scratch'), { recursive: true });
+    fs.writeFileSync(path.join(srcBrain, '.system_generated', 'logs', 'transcript.jsonl'), 'log');
+    fs.writeFileSync(path.join(srcBrain, 'scratch', 'tool.py'), 'print(1)');
+    fs.writeFileSync(
+      path.join(srcBrain, 'implementation_plan.md'),
+      [
+        `Brain link: [tool](file:///c%3A/demo/brain/${env.convId}/scratch/tool.py)`,
+        `Workspace URI: [pdf](${oldProj.folderUris[0]}/reports/Report%201.pdf#L1-L5)`,
+        `Workspace Win: \`${path.join(oldWs, 'reports', 'Report 1.pdf')}\``,
+        `Missing: [miss](${oldProj.folderUris[0]}/missing.txt)`,
+      ].join('\n'),
+      'utf8',
+    );
+
+    // Test copyBrainNative -> copies directly to root, skips .system_generated, preserves existing
+    const newConvId = '99999999-8888-7777-6666-555555555555';
+    const dstBrain = path.join(env.paths.brainDir, newConvId);
+    fs.mkdirSync(dstBrain, { recursive: true });
+    fs.writeFileSync(path.join(dstBrain, 'scratch_keep.txt'), 'keep');
+    fs.writeFileSync(path.join(srcBrain, 'scratch_keep.txt'), 'do-not-overwrite');
+    const copied = copyBrainNative(srcBrain, dstBrain);
+    expect(copied).toBe(4);
+    expect(fs.readFileSync(path.join(dstBrain, 'scratch_keep.txt'), 'utf8')).toBe('keep');
+    expect(fs.existsSync(path.join(dstBrain, '.system_generated'))).toBe(false);
+    expect(fs.existsSync(path.join(dstBrain, 'scratch', 'tool.py'))).toBe(true);
+    expect(fs.existsSync(path.join(dstBrain, 'implementation_plan.md'))).toBe(true);
+
+    const rw = rewriteBrainMarkdownLinks(dstBrain, {
+      oldConvId: env.convId,
+      newConvId,
+      oldWorkspacePath: oldWs,
+      targetWorkspacePath: newWs,
+      backup: false,
+    });
+    expect(rw).toEqual({ filesUpdated: 1, linksUpdated: 3, skippedMissing: 1 });
+    const rewrittenMd = fs.readFileSync(path.join(dstBrain, 'implementation_plan.md'), 'utf8');
+    expect(rewrittenMd).toContain(`brain/${newConvId}/scratch/tool.py`);
+    expect(rewrittenMd).toContain(`${newProj.folderUris[0]}/reports/Report%201.pdf#L1-L5`);
+    expect(rewrittenMd).toContain(path.join(newWs, 'reports', 'Report 1.pdf'));
+    expect(rewrittenMd).toContain(`${oldProj.folderUris[0]}/missing.txt`);
+
+    // Test rebind_sqlite via moveConversationToProject updates hub proto AND brain/*.md
+    const db = new DatabaseSync(env.paths.summariesDb);
+    db.prepare('UPDATE conversation_summaries SET project_id = ?, workspace_uris = ? WHERE conversation_id = ?').run(
+      oldProj.id,
+      JSON.stringify(oldProj.folderUris),
+      env.convId,
+    );
+    db.close();
+
+    const moveRes = await svc.moveConversationToProject({
+      conversationId: env.convId,
+      targetProjectId: newProj.id,
+      mode: 'rebind_sqlite',
+    });
+    expect(moveRes.updatedHubProto).toEqual({ updated: 1 });
+    expect(moveRes.rewrittenBrainFiles).toBe(1);
+    expect(moveRes.rewrittenBrainLinks).toBe(2);
+    expect(fs.readFileSync(hubProtoPath).toString('utf8')).toContain(newProj.id);
+    expect(fs.readFileSync(path.join(srcBrain, 'implementation_plan.md'), 'utf8')).toContain(
+      path.join(newWs, 'reports', 'Report 1.pdf'),
+    );
+
+    // Direct updateHubSummariesProto no-op when empty
+    expect(updateHubSummariesProto(hubProtoPath, new Map())).toEqual({ updated: 0 });
   });
 });

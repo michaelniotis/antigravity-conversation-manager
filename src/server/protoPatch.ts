@@ -420,3 +420,61 @@ export function pruneSummariesProtoFile(
     return { removed: 0, remaining: 0 };
   }
 }
+
+export interface HubSummaryProjectUpdate {
+  projectId?: string;
+  workspaceUri?: string;
+}
+
+/**
+ * Updates matching conversation entries in Antigravity's binary summary cache
+ * (`agyhub_summaries_proto.pb`), rewriting nested `field 2` (`raw_summary`) via
+ * `patchConversationSummaryProto` and creating a rotated `.bak-*` backup before writing atomically.
+ */
+export function updateHubSummariesProto(
+  protoPath: string,
+  updatesByConvId: Map<string, HubSummaryProjectUpdate>,
+): { updated: number } {
+  if (!fs.existsSync(protoPath) || updatesByConvId.size === 0) {
+    return { updated: 0 };
+  }
+  try {
+    const lowerMap = new Map<string, HubSummaryProjectUpdate>(
+      Array.from(updatesByConvId.entries(), ([id, val]) => [id.toLowerCase(), val]),
+    );
+    const buf = fs.readFileSync(protoPath);
+    const topFields = decodeWireFields(buf);
+    const nextTop: WireField[] = [];
+    let updated = 0;
+
+    for (const f of topFields) {
+      if (f.field === 1 && f.wireType === 2 && f.lenBytes) {
+        const keyId = extractSummaryEntryKeyId(f.lenBytes);
+        const target = keyId ? lowerMap.get(keyId) : undefined;
+        if (target) {
+          const entryFields = decodeWireFields(f.lenBytes);
+          const rawSummaryField = entryFields.find((sub) => sub.field === 2 && sub.wireType === 2);
+          if (rawSummaryField?.lenBytes) {
+            const patchedRaw = patchConversationSummaryProto(rawSummaryField.lenBytes, target);
+            const nextEntry = upsertBytesField(entryFields, 2, patchedRaw);
+            nextTop.push({ ...f, lenBytes: encodeWireFields(nextEntry) });
+            updated += 1;
+            continue;
+          }
+        }
+      }
+      nextTop.push(f);
+    }
+
+    if (updated > 0) {
+      createSqliteBackup(protoPath, 3);
+      const nextBuf = encodeWireFields(nextTop);
+      const tmp = `${protoPath}.${process.pid}.${Date.now()}.tmp`;
+      fs.writeFileSync(tmp, nextBuf);
+      fs.renameSync(tmp, protoPath);
+    }
+    return { updated };
+  } catch {
+    return { updated: 0 };
+  }
+}

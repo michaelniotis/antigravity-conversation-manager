@@ -27,7 +27,13 @@ import {
   patchTrajectoryDbFiles,
   pruneSummariesProtoFile,
   syncProjectWorkspaceUriInDbs,
+  updateHubSummariesProto,
 } from '../protoPatch.js';
+import {
+  copyBrainNative,
+  rewriteBrainMarkdownLinks,
+  type RewriteBrainLinksResult,
+} from './brainArtifacts.js';
 import type { PluginStateStore } from '../state.js';
 
 interface RawProjectFile {
@@ -884,7 +890,14 @@ export class ProjectsConversationsService {
     tags?: string[];
     model?: string;
     copyPlansAndScratch?: boolean;
-  }): Promise<{ conversation: LsConversation; copiedFiles: number; seedPromptPreview: string }> {
+  }): Promise<{
+    conversation: LsConversation;
+    copiedFiles: number;
+    rewrittenBrainFiles: number;
+    rewrittenBrainLinks: number;
+    skippedMissingBrainLinks: number;
+    seedPromptPreview: string;
+  }> {
     const { conversations } = await this.listProjectsAndConversations({ includeArchived: true });
     const src = conversations.find((c) => c.id === params.sourceConversationId);
     const preview = this.previewTranscript(params.sourceConversationId, 0, 50);
@@ -916,14 +929,25 @@ export class ProjectsConversationsService {
     );
 
     let copiedFiles = 0;
+    let brainRewriteResult: RewriteBrainLinksResult = {
+      filesUpdated: 0,
+      linksUpdated: 0,
+      skippedMissing: 0,
+    };
     if (params.copyPlansAndScratch && created.conversation?.id) {
+      const projectsMap = this.readProjects();
+      const oldWorkspacePath = (src ? projectsMap.get(src.projectId)?.workspacePaths?.[0] : '') || '';
+      const targetWorkspacePath = projectsMap.get(params.targetProjectId)?.workspacePaths?.[0] || '';
       if (src?.brainPath && fs.existsSync(src.brainPath)) {
-        const destDir = path.join(
-          this.paths.brainDir,
-          created.conversation.id,
-          `forked_from_${params.sourceConversationId.slice(0, 8)}`,
-        );
-        copiedFiles += this.copyDirRecursiveNonSystem(src.brainPath, destDir);
+        const destDir = path.join(this.paths.brainDir, created.conversation.id);
+        copiedFiles += copyBrainNative(src.brainPath, destDir);
+        brainRewriteResult = rewriteBrainMarkdownLinks(destDir, {
+          oldConvId: params.sourceConversationId,
+          newConvId: created.conversation.id,
+          oldWorkspacePath,
+          targetWorkspacePath,
+          backup: false,
+        });
       }
       const srcRecDir = path.join(this.paths.recordingsDir, params.sourceConversationId);
       if (fs.existsSync(srcRecDir)) {
@@ -942,6 +966,9 @@ export class ProjectsConversationsService {
     return {
       conversation: created.conversation,
       copiedFiles,
+      rewrittenBrainFiles: brainRewriteResult.filesUpdated,
+      rewrittenBrainLinks: brainRewriteResult.linksUpdated,
+      skippedMissingBrainLinks: brainRewriteResult.skippedMissing,
       seedPromptPreview: seedPrompt.slice(0, 400),
     };
   }
@@ -1185,6 +1212,26 @@ export class ProjectsConversationsService {
       workspaceUri: primaryFolderUri,
     });
 
+    const updatedHubProto = updateHubSummariesProto(
+      path.join(this.paths.antigravityDir, 'agyhub_summaries_proto.pb'),
+      new Map([[params.conversationId, { projectId: params.targetProjectId, workspaceUri: primaryFolderUri }]]),
+    );
+
+    const sourceWorkspacePath = projects.get(src.projectId)?.workspacePaths?.[0] || '';
+    const targetWorkspacePath = targetProject.workspacePaths?.[0] || '';
+    const brainRewriteResult =
+      src.brainPath &&
+      fs.existsSync(src.brainPath) &&
+      sourceWorkspacePath &&
+      targetWorkspacePath &&
+      path.resolve(sourceWorkspacePath).toLowerCase() !== path.resolve(targetWorkspacePath).toLowerCase()
+        ? rewriteBrainMarkdownLinks(src.brainPath, {
+            oldWorkspacePath: sourceWorkspacePath,
+            targetWorkspacePath,
+            backup: true,
+          })
+        : { filesUpdated: 0, linksUpdated: 0, skippedMissing: 0 };
+
     this.state?.setReboundProject(params.conversationId, params.targetProjectId);
 
     return {
@@ -1193,6 +1240,10 @@ export class ProjectsConversationsService {
       targetProjectId: params.targetProjectId,
       dbPath: updatedDbPaths[0],
       updatedDbPaths,
+      updatedHubProto,
+      rewrittenBrainFiles: brainRewriteResult.filesUpdated,
+      rewrittenBrainLinks: brainRewriteResult.linksUpdated,
+      skippedMissingBrainLinks: brainRewriteResult.skippedMissing,
       updatedTrajectoryDbs,
       backupPath: backupPaths[0],
       backupPaths,
