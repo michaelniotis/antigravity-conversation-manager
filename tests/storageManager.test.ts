@@ -638,6 +638,51 @@ describe('Project rename, rebind, and delete guards', () => {
     });
     expect(delRemove.deletedFolderPath).toBe(path.resolve(emptyFolderB));
     expect(fs.existsSync(emptyFolderB)).toBe(false);
+
+    // 6. Workspace-less registered project (hasConfigFile: true, isVirtual: true) deletes cleanly without confirmName
+    const noFolderProjId = 'no-folder-proj';
+    fs.writeFileSync(
+      path.join(env.paths.projectsDir, `${noFolderProjId}.json`),
+      JSON.stringify({ id: noFolderProjId, name: 'No Folder Project', projectResources: { resources: [] } }),
+      'utf8',
+    );
+    const listedBefore = await projSvc.listProjectsAndConversations({ includeArchived: true });
+    const noFolderSummary = listedBefore.projects.find((p) => p.id === noFolderProjId);
+    expect(noFolderSummary?.hasConfigFile).toBe(true);
+    expect(noFolderSummary?.isVirtual).toBe(true);
+    const delNoFolder = await projSvc.deleteProject({ projectId: noFolderProjId });
+    expect(delNoFolder.deletedProjectId).toBe(noFolderProjId);
+    expect(fs.existsSync(path.join(env.paths.projectsDir, `${noFolderProjId}.json`))).toBe(false);
+
+    // 7. Rejects sidecar project deletion
+    const sidecarId = 'sidecar-proj';
+    fs.writeFileSync(
+      path.join(env.paths.projectsDir, `${sidecarId}.json`),
+      JSON.stringify({ id: sidecarId, name: 'Sidecar Proj', sidecar: true }),
+      'utf8',
+    );
+    await expect(projSvc.deleteProject({ projectId: sidecarId })).rejects.toThrow(/sidecar/i);
+
+    // 8. Bulk deleteEmptyProjects removes multiple empty projects, bookmarks, only-empty disk folders, and skips non-empty
+    const bulkEmptyDir = path.join(projectsRoot, 'Bulk Empty Dir');
+    const bulkNonEmptyDir = path.join(projectsRoot, 'Bulk NonEmpty Dir');
+    const bulkProjA = projSvc.createProject({ name: 'Bulk A', folderPath: bulkEmptyDir });
+    const bulkProjB = projSvc.createProject({ name: 'Bulk B', folderPath: bulkNonEmptyDir });
+    fs.writeFileSync(path.join(bulkNonEmptyDir, 'keep-me.txt'), 'important code', 'utf8');
+    env.state.saveConfig({ workspaceBookmarks: [bulkEmptyDir, bulkNonEmptyDir, rebindTarget] });
+
+    const bulkRes = await projSvc.deleteEmptyProjects({
+      projectIds: [bulkProjA.id, bulkProjB.id, env.projId],
+      deleteEmptyFoldersFromDisk: true,
+    });
+    expect(bulkRes.deleted.map((d) => d.projectId)).toEqual([bulkProjA.id, bulkProjB.id]);
+    expect(fs.existsSync(bulkEmptyDir)).toBe(false);
+    expect(fs.existsSync(bulkNonEmptyDir)).toBe(true);
+    expect(fs.existsSync(path.join(bulkNonEmptyDir, 'keep-me.txt'))).toBe(true);
+    expect(bulkRes.skippedNonEmptyFolders.map((s) => s.projectId)).toEqual([bulkProjB.id]);
+    expect(bulkRes.errors).toHaveLength(1);
+    expect(bulkRes.errors[0].projectId).toBe(env.projId);
+    expect(env.state.getConfig().workspaceBookmarks).toEqual([rebindTarget]);
   });
 });
 

@@ -104,7 +104,7 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
 
   const server = new McpServer({
     name: 'conversation-manager',
-    version: '1.0.0',
+    version: '1.0.1',
   });
 
   async function buildOverview(
@@ -1245,7 +1245,7 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
         'App-only tool to delete a 0-conversation project registration (and optionally its disk folder).',
       inputSchema: {
         projectId: z.string(),
-        confirmName: z.string(),
+        confirmName: z.string().optional(),
         deleteFolderFromDisk: z.boolean().optional(),
       },
       _meta: {
@@ -1260,6 +1260,39 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
           initialTab: 'projects',
           selectedProjectId: 'ALL',
           deletedProject: deleted,
+        },
+      };
+    },
+  );
+
+  registerAppTool(
+    server,
+    'app_delete_empty_projects',
+    {
+      title: 'Delete Empty Projects',
+      description:
+        'App-only tool to bulk-delete multiple 0-conversation project registrations (and optionally empty workspace folders on disk).',
+      inputSchema: {
+        projectIds: z.array(z.string()).min(1),
+        deleteEmptyFoldersFromDisk: z.boolean().optional(),
+      },
+      _meta: {
+        ui: { visibility: ['app'] },
+      },
+    },
+    async (args) => {
+      const result = await projectsService.deleteEmptyProjects(args);
+      return {
+        content: [
+          {
+            type: 'text',
+            text: `Deleted ${result.deleted.length} empty project(s)`,
+          },
+        ],
+        structuredContent: {
+          initialTab: 'projects',
+          selectedProjectId: 'ALL',
+          deleteEmptyResult: result,
         },
       };
     },

@@ -14,6 +14,7 @@ import type {
   CleanGarbageResult,
   ConversationEntry,
   CustomDirectoryEntry,
+  DeleteEmptyProjectsResult,
   OpenManagerPayload,
   ProjectSummary,
   TabId,
@@ -239,7 +240,7 @@ export const App: React.FC = () => {
   }, []);
 
   const { app, isConnected, error } = useApp({
-    appInfo: { name: 'Conversation Manager', version: '1.0.0' },
+    appInfo: { name: 'Conversation Manager', version: '1.0.1' },
     capabilities: {},
     onAppCreated: (createdApp) => {
       createdApp.ontoolinput = (input) => {
@@ -666,11 +667,42 @@ export const App: React.FC = () => {
             onDeleteProject={async (params) => {
               setBusy(true);
               try {
-                await callAppTool('app_delete_project', params);
+                const res = await callAppTool<{ deletedProject?: { deletedName?: string; deletedFolderPath?: string | null } }>(
+                  'app_delete_project',
+                  params,
+                );
+                const label = res?.deletedProject?.deletedName || params.confirmName || params.projectId;
                 setNavFilter({ projectId: 'ALL' });
                 setToast({
                   kind: 'success',
-                  text: `Deleted project "${params.confirmName}"${params.deleteFolderFromDisk ? ' and its workspace folder' : ' (folder kept on disk)'}.`,
+                  text: `Deleted project "${label}"${params.deleteFolderFromDisk ? ' and its workspace folder' : ' (folder kept on disk)'}.`,
+                });
+              } catch (err) {
+                setToast({ kind: 'danger', text: (err as Error).message });
+              } finally {
+                await refreshAll({ tab: 'projects' });
+              }
+            }}
+            onDeleteEmptyProjects={async (params) => {
+              setBusy(true);
+              try {
+                const res = await callAppTool<{ deleteEmptyResult?: DeleteEmptyProjectsResult }>(
+                  'app_delete_empty_projects',
+                  params,
+                );
+                const r = res?.deleteEmptyResult;
+                const deletedCount = r?.deleted.length ?? params.projectIds.length;
+                const deletedFolders = r?.deleted.filter((d) => d.deletedFolderPath).length ?? 0;
+                const skipped = r?.skippedNonEmptyFolders.length ?? 0;
+                const errCount = r?.errors.length ?? 0;
+                setNavFilter({ projectId: 'ALL' });
+                const details: string[] = [];
+                if (deletedFolders > 0) details.push(`${deletedFolders} empty folder(s) removed`);
+                if (skipped > 0) details.push(`${skipped} non-empty folder(s) kept on disk`);
+                if (errCount > 0) details.push(`${errCount} failed`);
+                setToast({
+                  kind: errCount > 0 || skipped > 0 ? 'warning' : 'success',
+                  text: `Deleted ${deletedCount} empty project(s)${details.length ? ` (${details.join(', ')})` : ''}.`,
                 });
               } catch (err) {
                 setToast({ kind: 'danger', text: (err as Error).message });

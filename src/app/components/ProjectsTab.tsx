@@ -87,8 +87,12 @@ interface ProjectsTabProps {
   }) => Promise<void>;
   onDeleteProject: (params: {
     projectId: string;
-    confirmName: string;
+    confirmName?: string;
     deleteFolderFromDisk?: boolean;
+  }) => Promise<void>;
+  onDeleteEmptyProjects: (params: {
+    projectIds: string[];
+    deleteEmptyFoldersFromDisk?: boolean;
   }) => Promise<void>;
   onBackupConversation: (params: {
     conversationId: string;
@@ -185,6 +189,7 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
   onMigrateProject,
   onRenameUpdateProject,
   onDeleteProject,
+  onDeleteEmptyProjects,
   onBackupConversation,
   onBackupProject,
   onOpenConfig,
@@ -280,8 +285,12 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
 
   const [deleteProjectModal, setDeleteProjectModal] = useState<{
     project: ProjectSummary;
-    confirmInput: string;
     deleteFolderFromDisk: boolean;
+  } | null>(null);
+
+  const [deleteEmptyModal, setDeleteEmptyModal] = useState<{
+    selectedIds: Set<string>;
+    deleteEmptyFoldersFromDisk: boolean;
   } | null>(null);
 
   const [backupModal, setBackupModal] = useState<{
@@ -318,8 +327,20 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
     [projects, selectedProjectId],
   );
 
+  const isProjectDeletable = (p: ProjectSummary) =>
+    Boolean(p.hasConfigFile) &&
+    !p.isSidecar &&
+    p.id !== 'outside-of-project' &&
+    p.id !== 'default-cli-project' &&
+    p.id !== 'orphan-brain-folders';
+
   const realProjects = useMemo(
     () => projects.filter((p) => !p.isVirtual && p.workspacePaths.length > 0),
+    [projects],
+  );
+
+  const deletableEmptyProjects = useMemo(
+    () => projects.filter((p) => isProjectDeletable(p) && p.conversationCount === 0),
     [projects],
   );
 
@@ -403,6 +424,21 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
               >
                 <History size={12} /> Backups ({backups.length})
               </button>
+              {deletableEmptyProjects.length > 0 && (
+                <button
+                  className="btn sm danger"
+                  disabled={busy}
+                  title="Delete multiple 0-conversation project registrations"
+                  onClick={() =>
+                    setDeleteEmptyModal({
+                      selectedIds: new Set(deletableEmptyProjects.map((p) => p.id)),
+                      deleteEmptyFoldersFromDisk: false,
+                    })
+                  }
+                >
+                  <Trash2 size={12} /> Delete Empty ({deletableEmptyProjects.length})
+                </button>
+              )}
               <button
                 className="btn sm primary"
                 disabled={busy}
@@ -474,6 +510,23 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                       }}
                     >
                       <Pencil size={11} />
+                    </button>
+                  )}
+                  {isProjectDeletable(p) && p.conversationCount === 0 && (
+                    <button
+                      type="button"
+                      className="btn sm danger"
+                      disabled={busy}
+                      title={`Delete empty project ${p.name}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setDeleteProjectModal({
+                          project: p,
+                          deleteFolderFromDisk: false,
+                        });
+                      }}
+                    >
+                      <Trash2 size={11} />
                     </button>
                   )}
                   <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2 }}>
@@ -575,9 +628,7 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                 >
                   <HardDriveDownload size={12} /> Backup Project
                 </button>
-                {!selectedProject.isVirtual &&
-                  selectedProject.id !== 'outside-of-project' &&
-                  selectedProject.id !== 'default-cli-project' && (
+                {isProjectDeletable(selectedProject) && (
                     <button
                       className="btn sm danger"
                       disabled={busy || selectedProject.conversationCount > 0}
@@ -589,7 +640,6 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                       onClick={() =>
                         setDeleteProjectModal({
                           project: selectedProject,
-                          confirmInput: '',
                           deleteFolderFromDisk: false,
                         })
                       }
@@ -1354,7 +1404,7 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
           <div className="modal-backdrop" onClick={() => setDeleteProjectModal(null)}>
             <div className="modal-box" onClick={(e) => e.stopPropagation()}>
               <div className="card-header">
-                <span>Delete Project</span>
+                <span>Delete Project: {deleteProjectModal.project.name}</span>
                 <button className="btn sm" onClick={() => setDeleteProjectModal(null)}>
                   Cancel
                 </button>
@@ -1383,38 +1433,143 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                   Disk deletion disabled: folder is protected ({wsPath}).
                 </div>
               )}
-              <div className="stat-label">
-                Type <strong>{deleteProjectModal.project.name}</strong> to confirm:
-              </div>
-              <input
-                className="input"
-                value={deleteProjectModal.confirmInput}
-                onChange={(e) =>
-                  setDeleteProjectModal({
-                    ...deleteProjectModal,
-                    confirmInput: e.target.value,
-                  })
-                }
-              />
               <div className="toolbar" style={{ justifyContent: 'flex-end' }}>
                 <button
                   className="btn danger"
-                  disabled={
-                    busy ||
-                    deleteProjectModal.confirmInput.trim() !== deleteProjectModal.project.name
-                  }
+                  disabled={busy}
                   onClick={async () => {
+                    const targetId = deleteProjectModal.project.id;
                     await onDeleteProject({
-                      projectId: deleteProjectModal.project.id,
-                      confirmName: deleteProjectModal.confirmInput.trim(),
+                      projectId: targetId,
                       deleteFolderFromDisk:
                         !folderProtected && deleteProjectModal.deleteFolderFromDisk,
                     });
-                    setSelectedProjectId('ALL');
+                    if (selectedProjectId === targetId) {
+                      setSelectedProjectId('ALL');
+                    }
                     setDeleteProjectModal(null);
                   }}
                 >
                   Delete Project
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Bulk Delete Empty Projects Modal */}
+      {deleteEmptyModal && (() => {
+        const selectedCount = deletableEmptyProjects.filter((p) =>
+          deleteEmptyModal.selectedIds.has(p.id),
+        ).length;
+        return (
+          <div className="modal-backdrop" onClick={() => setDeleteEmptyModal(null)}>
+            <div className="modal-box" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 560 }}>
+              <div className="card-header">
+                <span>Delete Empty Projects ({selectedCount} selected)</span>
+                <button className="btn sm" onClick={() => setDeleteEmptyModal(null)}>
+                  Cancel
+                </button>
+              </div>
+              <div className="banner warning">
+                Removes ~/.gemini/config/projects/ registrations for selected 0-conversation projects. Built-in and sidecar projects are excluded.
+              </div>
+              <div className="toolbar" style={{ justifyContent: 'space-between' }}>
+                <span className="stat-label">
+                  {deletableEmptyProjects.length} empty project(s) available
+                </span>
+                <div className="toolbar">
+                  <button
+                    className="btn sm"
+                    type="button"
+                    onClick={() =>
+                      setDeleteEmptyModal({
+                        ...deleteEmptyModal,
+                        selectedIds: new Set(deletableEmptyProjects.map((p) => p.id)),
+                      })
+                    }
+                  >
+                    Select All
+                  </button>
+                  <button
+                    className="btn sm"
+                    type="button"
+                    onClick={() =>
+                      setDeleteEmptyModal({
+                        ...deleteEmptyModal,
+                        selectedIds: new Set(),
+                      })
+                    }
+                  >
+                    Select None
+                  </button>
+                </div>
+              </div>
+              <div
+                className="list-stack"
+                style={{ maxHeight: 240, overflowY: 'auto', border: '1px solid var(--border)', borderRadius: 4, padding: 6 }}
+              >
+                {deletableEmptyProjects.map((p) => {
+                  const checked = deleteEmptyModal.selectedIds.has(p.id);
+                  return (
+                    <label
+                      key={p.id}
+                      className="list-row"
+                      style={{ cursor: 'pointer', gap: 8, padding: '4px 6px' }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) => {
+                          const next = new Set(deleteEmptyModal.selectedIds);
+                          if (e.target.checked) next.add(p.id);
+                          else next.delete(p.id);
+                          setDeleteEmptyModal({ ...deleteEmptyModal, selectedIds: next });
+                        }}
+                      />
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div className="truncate" style={{ fontWeight: 600 }}>{p.name}</div>
+                        <div className="stat-label mono truncate">
+                          {p.workspacePaths[0] || 'No workspace folder'}
+                        </div>
+                      </div>
+                    </label>
+                  );
+                })}
+              </div>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+                <input
+                  type="checkbox"
+                  checked={deleteEmptyModal.deleteEmptyFoldersFromDisk}
+                  onChange={(e) =>
+                    setDeleteEmptyModal({
+                      ...deleteEmptyModal,
+                      deleteEmptyFoldersFromDisk: e.target.checked,
+                    })
+                  }
+                />
+                Also delete workspace folders from disk (only if empty &amp; not protected)
+              </label>
+              <div className="toolbar" style={{ justifyContent: 'flex-end' }}>
+                <button
+                  className="btn danger"
+                  disabled={busy || selectedCount === 0}
+                  onClick={async () => {
+                    const ids = deletableEmptyProjects
+                      .filter((p) => deleteEmptyModal.selectedIds.has(p.id))
+                      .map((p) => p.id);
+                    await onDeleteEmptyProjects({
+                      projectIds: ids,
+                      deleteEmptyFoldersFromDisk: deleteEmptyModal.deleteEmptyFoldersFromDisk,
+                    });
+                    if (ids.includes(selectedProjectId)) {
+                      setSelectedProjectId('ALL');
+                    }
+                    setDeleteEmptyModal(null);
+                  }}
+                >
+                  Delete Selected ({selectedCount})
                 </button>
               </div>
             </div>

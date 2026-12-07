@@ -50,7 +50,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
           }}
         >
           <div style={{ fontWeight: 700, fontSize: 13, color: '#d9ebff' }}>
-            Conversation Manager 1.0.0
+            Conversation Manager 1.0.1
           </div>
           <div style={{ fontSize: 11, color: '#8db6f8' }}>
             Commodore Amiga Edition &bull; Antigravity Vault, SQLite &amp; Proto Organizer

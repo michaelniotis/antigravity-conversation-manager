@@ -5,7 +5,7 @@
 An MCP App plugin for **Google Antigravity** to inspect, organize, migrate, back up, and clean Antigravity projects, conversations, transcripts, skill junctions, and heavy workspace artifacts — with an interactive webview UI inside Antigravity and structured tools for the agent.
 
 > **Repository:** <https://github.com/michaelniotis/antigravity-conversation-manager>  
-> **Latest Release:** [`v1.0.0`](https://github.com/michaelniotis/antigravity-conversation-manager/releases/tag/v1.0.0) &bull; [**Download `conversation-manager-bundle.zip`**](https://github.com/michaelniotis/antigravity-conversation-manager/releases/download/v1.0.0/conversation-manager-bundle.zip)  
+> **Latest Release:** [`v1.0.1`](https://github.com/michaelniotis/antigravity-conversation-manager/releases/tag/v1.0.1) &bull; [**Download `conversation-manager-bundle.zip`**](https://github.com/michaelniotis/antigravity-conversation-manager/releases/download/v1.0.1/conversation-manager-bundle.zip)  
 > **Author:** [Michael Niotis](https://github.com/michaelniotis) &bull; **License:** [GNU GPLv3](LICENSE)
 
 ---
@@ -63,7 +63,7 @@ An MCP App plugin for **Google Antigravity** to inspect, organize, migrate, back
 ### Option A: Quick Install from GitHub Release (No Build Required)
 
 1. Verify **Node.js `22.5+`** is installed on your machine and available on `PATH` (required for built-in `node:sqlite`).
-2. Download **`conversation-manager-bundle.zip`** directly from the [Latest Release (`v1.0.0`)](https://github.com/michaelniotis/antigravity-conversation-manager/releases/download/v1.0.0/conversation-manager-bundle.zip) (or the [v1.0.0 Release page](https://github.com/michaelniotis/antigravity-conversation-manager/releases/tag/v1.0.0)).
+2. Download **`conversation-manager-bundle.zip`** directly from the [Latest Release (`v1.0.1`)](https://github.com/michaelniotis/antigravity-conversation-manager/releases/download/v1.0.1/conversation-manager-bundle.zip) (or the [v1.0.1 Release page](https://github.com/michaelniotis/antigravity-conversation-manager/releases/tag/v1.0.1)).
    - The portable zip contains just **4 self-contained files** (`plugin.json`, `mcp_config.json`, `server.mjs` with all dependencies & gzipped UI embedded, and `assets/logo.svg`). No `npm install` or `node_modules` is required.
 3. Extract directly into your Antigravity global plugins directory (`plugin.json` must sit directly inside `conversation-manager/`, not nested in an extra folder):
 

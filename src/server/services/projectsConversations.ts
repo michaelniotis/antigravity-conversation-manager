@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import type {
   CleanGarbageResult,
   ConversationEntry,
+  DeleteEmptyProjectsResult,
   GarbageReport,
   MoveConversationMode,
   ProjectSummary,
@@ -39,6 +40,7 @@ import type { PluginStateStore } from '../state.js';
 interface RawProjectFile {
   id?: string;
   name?: string;
+  sidecar?: unknown;
   projectResources?: {
     resources?: Array<{ folderUri?: string }>;
   };
@@ -218,6 +220,8 @@ export class ProjectsConversationsService {
             conversationCount: 0,
             totalBytes: 0,
             isVirtual: workspacePaths.length === 0,
+            hasConfigFile: true,
+            isSidecar: Boolean(raw.sidecar),
           });
         } catch {
           // Skip malformed project JSON
@@ -1486,44 +1490,45 @@ export class ProjectsConversationsService {
     };
   }
 
-  async deleteProject(params: {
-    projectId: string;
-    confirmName: string;
-    deleteFolderFromDisk?: boolean;
-  }): Promise<{ deletedProjectId: string; deletedName: string; deletedFolderPath: string | null }> {
-    const projectJsonPath = path.join(this.paths.projectsDir, `${params.projectId}.json`);
+  private removeProjectRegistration(
+    projectId: string,
+    opts: {
+      confirmName?: string;
+      conversationCount: number;
+      folderDeleteMode: 'none' | 'any_non_protected' | 'empty_only';
+    },
+  ): {
+    deletedProjectId: string;
+    deletedName: string;
+    deletedFolderPath: string | null;
+    skippedNonEmptyFolderPath: string | null;
+    removedWorkspacePath: string | null;
+  } {
+    const projectJsonPath = path.join(this.paths.projectsDir, `${projectId}.json`);
     if (!fs.existsSync(projectJsonPath)) {
       throw new Error(`Project config not found: ${projectJsonPath}`);
     }
-    const rawProj = JSON.parse(fs.readFileSync(projectJsonPath, 'utf8')) as {
-      id?: string;
-      name?: string;
-      projectResources?: { resources?: Array<{ folderUri?: string }> };
-      sidecar?: unknown;
-    };
+    const rawProj = JSON.parse(fs.readFileSync(projectJsonPath, 'utf8')) as RawProjectFile;
 
     if (
-      params.projectId === 'outside-of-project' ||
-      params.projectId === 'default-cli-project' ||
+      projectId === 'outside-of-project' ||
+      projectId === 'default-cli-project' ||
+      projectId === 'orphan-brain-folders' ||
       rawProj.sidecar
     ) {
-      throw new Error(`Cannot delete built-in or sidecar project "${params.projectId}".`);
+      throw new Error(`Cannot delete built-in or sidecar project "${projectId}".`);
     }
 
-    const projName = String(rawProj.name || params.projectId);
-    if (params.confirmName.trim() !== projName) {
+    const projName = String(rawProj.name || projectId);
+    if (opts.confirmName !== undefined && opts.confirmName.trim() !== projName) {
       throw new Error(
-        `Project delete confirmation mismatch: expected "${projName}", received "${params.confirmName}".`,
+        `Project delete confirmation mismatch: expected "${projName}", received "${opts.confirmName}".`,
       );
     }
 
-    const { conversations } = await this.listProjectsAndConversations({
-      projectId: params.projectId,
-      includeArchived: true,
-    });
-    if (conversations.length > 0) {
+    if (opts.conversationCount > 0) {
       throw new Error(
-        `Cannot delete project "${projName}": it still has ${conversations.length} conversation(s). Move or delete them first.`,
+        `Cannot delete project "${projName}": it still has ${opts.conversationCount} conversation(s). Move or delete them first.`,
       );
     }
 
@@ -1531,33 +1536,124 @@ export class ProjectsConversationsService {
     const workspacePath = firstUri ? path.resolve(folderUriToPath(firstUri)) : null;
 
     let deletedFolderPath: string | null = null;
-    if (params.deleteFolderFromDisk && workspacePath) {
+    let skippedNonEmptyFolderPath: string | null = null;
+    if (opts.folderDeleteMode !== 'none' && workspacePath) {
       if (this.isProtectedRootPath(workspacePath)) {
-        throw new Error(
-          `Refusing to delete protected root folder from disk: ${workspacePath}. Project will not be removed.`,
-        );
-      }
-      if (fs.existsSync(workspacePath)) {
-        fs.rmSync(workspacePath, { recursive: true, force: true });
-        deletedFolderPath = workspacePath;
+        if (opts.folderDeleteMode === 'any_non_protected') {
+          throw new Error(
+            `Refusing to delete protected root folder from disk: ${workspacePath}. Project will not be removed.`,
+          );
+        }
+        skippedNonEmptyFolderPath = workspacePath;
+      } else if (fs.existsSync(workspacePath)) {
+        if (
+          opts.folderDeleteMode === 'empty_only' &&
+          fs.readdirSync(workspacePath).length > 0
+        ) {
+          skippedNonEmptyFolderPath = workspacePath;
+        } else {
+          fs.rmSync(workspacePath, { recursive: true, force: true });
+          deletedFolderPath = workspacePath;
+        }
       }
     }
 
     fs.unlinkSync(projectJsonPath);
 
-    if (this.state && workspacePath) {
-      const cfg = this.state.getConfig();
-      const filtered = cfg.workspaceBookmarks.filter(
-        (b) => path.resolve(b).toLowerCase() !== workspacePath.toLowerCase(),
-      );
-      this.state.saveConfig({ workspaceBookmarks: filtered });
-    }
-
     return {
-      deletedProjectId: params.projectId,
+      deletedProjectId: projectId,
       deletedName: projName,
       deletedFolderPath,
+      skippedNonEmptyFolderPath,
+      removedWorkspacePath: workspacePath,
     };
+  }
+
+  private removeWorkspaceBookmarks(workspacePaths: string[]): void {
+    if (!this.state || workspacePaths.length === 0) return;
+    const removeSet = new Set(workspacePaths.map((p) => path.resolve(p).toLowerCase()));
+    const cfg = this.state.getConfig();
+    const filtered = cfg.workspaceBookmarks.filter(
+      (b) => !removeSet.has(path.resolve(b).toLowerCase()),
+    );
+    if (filtered.length !== cfg.workspaceBookmarks.length) {
+      this.state.saveConfig({ workspaceBookmarks: filtered });
+    }
+  }
+
+  async deleteProject(params: {
+    projectId: string;
+    confirmName?: string;
+    deleteFolderFromDisk?: boolean;
+  }): Promise<{ deletedProjectId: string; deletedName: string; deletedFolderPath: string | null }> {
+    const { conversations } = await this.listProjectsAndConversations({
+      projectId: params.projectId,
+      includeArchived: true,
+    });
+    const res = this.removeProjectRegistration(params.projectId, {
+      confirmName: params.confirmName,
+      conversationCount: conversations.length,
+      folderDeleteMode: params.deleteFolderFromDisk ? 'any_non_protected' : 'none',
+    });
+    if (res.removedWorkspacePath) {
+      this.removeWorkspaceBookmarks([res.removedWorkspacePath]);
+    }
+    return {
+      deletedProjectId: res.deletedProjectId,
+      deletedName: res.deletedName,
+      deletedFolderPath: res.deletedFolderPath,
+    };
+  }
+
+  async deleteEmptyProjects(params: {
+    projectIds: string[];
+    deleteEmptyFoldersFromDisk?: boolean;
+  }): Promise<DeleteEmptyProjectsResult> {
+    const uniqueIds = Array.from(new Set(params.projectIds.filter(Boolean)));
+    const { conversations } = await this.listProjectsAndConversations({
+      includeArchived: true,
+    });
+    const countsByProject = new Map<string, number>();
+    for (const conv of conversations) {
+      countsByProject.set(conv.projectId, (countsByProject.get(conv.projectId) ?? 0) + 1);
+    }
+
+    const deleted: DeleteEmptyProjectsResult['deleted'] = [];
+    const skippedNonEmptyFolders: DeleteEmptyProjectsResult['skippedNonEmptyFolders'] = [];
+    const errors: DeleteEmptyProjectsResult['errors'] = [];
+    const removedWorkspacePaths: string[] = [];
+
+    for (const projectId of uniqueIds) {
+      try {
+        const res = this.removeProjectRegistration(projectId, {
+          conversationCount: countsByProject.get(projectId) ?? 0,
+          folderDeleteMode: params.deleteEmptyFoldersFromDisk ? 'empty_only' : 'none',
+        });
+        deleted.push({
+          projectId: res.deletedProjectId,
+          name: res.deletedName,
+          deletedFolderPath: res.deletedFolderPath,
+        });
+        if (res.skippedNonEmptyFolderPath) {
+          skippedNonEmptyFolders.push({
+            projectId: res.deletedProjectId,
+            name: res.deletedName,
+            folderPath: res.skippedNonEmptyFolderPath,
+          });
+        }
+        if (res.removedWorkspacePath) {
+          removedWorkspacePaths.push(res.removedWorkspacePath);
+        }
+      } catch (err) {
+        errors.push({
+          projectId,
+          error: (err as Error).message,
+        });
+      }
+    }
+
+    this.removeWorkspaceBookmarks(removedWorkspacePaths);
+    return { deleted, skippedNonEmptyFolders, errors };
   }
 
   scanGarbage(precomputedConversations?: ConversationEntry[]): GarbageReport {
