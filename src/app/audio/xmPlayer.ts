@@ -1,6 +1,8 @@
 import type { XmModule, XmRepeatMode, XmSample } from './xmParser.js';
 export {
   decodeBase64Bytes,
+  parseModModule,
+  parseModuleBytes,
   parseXmModule,
   type XmInstrument,
   type XmModule,
@@ -78,6 +80,8 @@ export class XmAudioPlayer {
   private row = 0;
   private tick = 0;
   private samplesUntilTick = 0;
+  private pendingJumpOrder: number | null = null;
+  private pendingBreakRow: number | null = null;
   private channels: ChannelState[] = [];
 
   constructor(module: XmModule) {
@@ -98,7 +102,7 @@ export class XmAudioPlayer {
       period: 4608,
       targetPeriod: 4608,
       volume: 64,
-      pan: idx % 2 === 0 ? 0.34 : 0.66,
+      pan: this.module.channelCount === 4 ? (idx % 4 === 0 || idx % 4 === 3 ? 0.25 : 0.75) : idx % 2 === 0 ? 0.34 : 0.66,
       effect: 0,
       param: 0,
       volCol: 0,
@@ -121,6 +125,8 @@ export class XmAudioPlayer {
     this.row = 0;
     this.tick = 0;
     this.samplesUntilTick = 0;
+    this.pendingJumpOrder = null;
+    this.pendingBreakRow = null;
     this.channels = this.createChannels();
   }
 
@@ -284,7 +290,7 @@ export class XmAudioPlayer {
     if (this.module.linearPeriods) {
       return Math.max(1, 7680 - realNote * 64 - sample.finetune / 2);
     }
-    const base = 1712 * Math.pow(2, -realNote / 12);
+    const base = 1712 * Math.pow(2, -realNote / 12) * Math.pow(2, -sample.finetune / (12 * 128));
     return Math.max(28, base);
   }
 
@@ -383,8 +389,17 @@ export class XmAudioPlayer {
         case 0x0a:
           if (cell.param > 0) ch.lastVolSlide = cell.param;
           break;
+        case 0x0b:
+          this.pendingJumpOrder = cell.param;
+          break;
         case 0x0c:
           ch.volume = Math.max(0, Math.min(64, cell.param));
+          break;
+        case 0x0d:
+          this.pendingBreakRow = Math.min(
+            63,
+            ((cell.param >> 4) & 0x0f) * 10 + (cell.param & 0x0f),
+          );
           break;
         case 0x0f:
           if (cell.param > 0) {
@@ -445,6 +460,35 @@ export class XmAudioPlayer {
     this.tick += 1;
     if (this.tick >= this.speed) {
       this.tick = 0;
+      const jumpOrder = this.pendingJumpOrder;
+      const breakRow = this.pendingBreakRow;
+      this.pendingJumpOrder = null;
+      this.pendingBreakRow = null;
+
+      if (jumpOrder !== null || breakRow !== null) {
+        if (this.repeatMode === 'pattern') {
+          this.row = breakRow ?? 0;
+          return;
+        }
+        const targetOrder =
+          jumpOrder !== null
+            ? jumpOrder
+            : this.orderPos + 1 >= this.module.songLength
+              ? this.module.restartPosition < this.module.songLength
+                ? this.module.restartPosition
+                : 0
+              : this.orderPos + 1;
+        if (jumpOrder === null && this.orderPos + 1 >= this.module.songLength && this.repeatMode === 'off') {
+          this.resetSong();
+          this.stop();
+          this.onEnded?.();
+          return;
+        }
+        this.orderPos = Math.max(0, Math.min(this.module.songLength - 1, targetOrder));
+        this.row = breakRow ?? 0;
+        return;
+      }
+
       const curPatIdx = this.module.orderTable[this.orderPos] ?? 0;
       const curRows = this.module.patterns[curPatIdx]?.rows || 64;
       this.row += 1;

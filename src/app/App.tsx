@@ -22,9 +22,9 @@ import type {
   VaultSkillsOverview,
 } from '../shared/types';
 import { extractStructured, GITHUB_URL, openExternalUrl, openFileInAuxPane } from './utils';
-import { IMPLODER_XM_BASE64 } from './assets/imploderTrack';
+import { AMIGA_TRACKS } from './assets/tracks';
 import { type XmRepeatMode } from './audio/xmParser';
-import { decodeBase64Bytes, parseXmModule, XmAudioPlayer } from './audio/xmPlayer';
+import { decodeBase64Bytes, parseModuleBytes, XmAudioPlayer } from './audio/xmPlayer';
 import { AmigaHeroBanner } from './components/AmigaHeroBanner';
 import { AmigaMenuRail, type AmigaMenuAction } from './components/AmigaMenuRail';
 import { AppLogoIcon } from './components/AppLogoIcon';
@@ -79,6 +79,16 @@ export const App: React.FC = () => {
       return 'song';
     }
   });
+  const [trackIndex, setTrackIndex] = useState<number>(() => {
+    try {
+      const savedId = window.localStorage.getItem('agy_cm_music_track');
+      const idx = AMIGA_TRACKS.findIndex((t) => t.id === savedId);
+      return idx >= 0 ? idx : 0;
+    } catch {
+      return 0;
+    }
+  });
+  const activeTrack = AMIGA_TRACKS[trackIndex] ?? AMIGA_TRACKS[0];
   const [musicPos, setMusicPos] = useState<{ order: number; totalOrders: number }>({
     order: 0,
     totalOrders: 64,
@@ -87,26 +97,56 @@ export const App: React.FC = () => {
   const playerRef = useRef<XmAudioPlayer | null>(null);
   const [toast, setToast] = useState<{ kind: 'info' | 'success' | 'warning' | 'danger'; text: string } | null>(null);
 
+  const createPlayerForTrack = useCallback(
+    (trackIdx: number): XmAudioPlayer | null => {
+      const track = AMIGA_TRACKS[trackIdx] ?? AMIGA_TRACKS[0];
+      try {
+        const mod = parseModuleBytes(decodeBase64Bytes(track.base64));
+        const player = new XmAudioPlayer(mod);
+        player.setVolume(musicVolume);
+        player.setRepeatMode(repeatMode);
+        player.onEnded = () => {
+          setMusicEnabled(false);
+          setMusicState('paused');
+          setVuLevels([]);
+          setMusicPos({ order: 0, totalOrders: mod.songLength });
+        };
+        playerRef.current = player;
+        setMusicPos({ order: 0, totalOrders: mod.songLength });
+        return player;
+      } catch {
+        return null;
+      }
+    },
+    [musicVolume, repeatMode],
+  );
+
   const getPlayer = useCallback((): XmAudioPlayer | null => {
     if (playerRef.current) return playerRef.current;
+    return createPlayerForTrack(trackIndex);
+  }, [createPlayerForTrack, trackIndex]);
+
+  const cycleTrack = useCallback(async () => {
+    const nextIdx = (trackIndex + 1) % AMIGA_TRACKS.length;
+    const nextTrack = AMIGA_TRACKS[nextIdx] ?? AMIGA_TRACKS[0];
+    const wasPlaying = Boolean(playerRef.current?.isPlaying()) || musicEnabled;
+    playerRef.current?.dispose();
+    playerRef.current = null;
+    setVuLevels([]);
+    setTrackIndex(nextIdx);
     try {
-      const mod = parseXmModule(decodeBase64Bytes(IMPLODER_XM_BASE64));
-      const player = new XmAudioPlayer(mod);
-      player.setVolume(musicVolume);
-      player.setRepeatMode(repeatMode);
-      player.onEnded = () => {
-        setMusicEnabled(false);
-        setMusicState('paused');
-        setVuLevels([]);
-        setMusicPos({ order: 0, totalOrders: mod.songLength });
-      };
-      playerRef.current = player;
-      setMusicPos({ order: 0, totalOrders: mod.songLength });
-      return player;
+      window.localStorage.setItem('agy_cm_music_track', nextTrack.id);
     } catch {
-      return null;
+      // ignore storage failures
     }
-  }, [musicVolume, repeatMode]);
+    const nextPlayer = createPlayerForTrack(nextIdx);
+    if (nextPlayer && wasPlaying) {
+      const nextState = await nextPlayer.start();
+      setMusicState(nextState);
+    } else {
+      setMusicState('paused');
+    }
+  }, [createPlayerForTrack, musicEnabled, trackIndex]);
 
   const seekOrder = useCallback(
     (delta: number) => {
@@ -240,7 +280,7 @@ export const App: React.FC = () => {
   }, []);
 
   const { app, isConnected, error } = useApp({
-    appInfo: { name: 'Conversation Manager', version: '1.0.2' },
+    appInfo: { name: 'Conversation Manager', version: '1.0.3' },
     capabilities: {},
     onAppCreated: (createdApp) => {
       createdApp.ontoolinput = (input) => {
@@ -1296,12 +1336,18 @@ export const App: React.FC = () => {
             musicState={musicState}
             musicVolume={musicVolume}
             repeatMode={repeatMode}
+            trackName={activeTrack.shortName}
+            cassetteLabel={activeTrack.cassetteLabel}
+            trackFormat={activeTrack.format}
+            trackIndex={trackIndex}
+            trackCount={AMIGA_TRACKS.length}
             musicOrder={musicPos.order}
             musicTotalOrders={musicPos.totalOrders}
             channelLevels={vuLevels}
             onChangeVolume={handleVolumeChange}
             onSeekOrder={seekOrder}
             onCycleRepeat={cycleRepeat}
+            onCycleTrack={() => void cycleTrack()}
             lsConnected={payload.overview.lsConnected}
             vaultRoot={payload.overview.config.vaultRoot}
             busy={busy}

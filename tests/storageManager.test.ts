@@ -21,8 +21,10 @@ import { VaultSymlinksService } from '../src/server/services/vaultSymlinks.js';
 import { ArtifactOrganizerService } from '../src/server/services/artifactOrganizer.js';
 import { ProjectMigratorService } from '../src/server/services/projectMigrator.js';
 import { BackupManagerService } from '../src/server/services/backupManager.js';
+import { AMIGA_TRACKS } from '../src/app/assets/tracks.js';
+import { DROP_THE_PANIC_MOD_BASE64 } from '../src/app/assets/dropThePanicTrack.js';
 import { IMPLODER_XM_BASE64 } from '../src/app/assets/imploderTrack.js';
-import { decodeBase64Bytes, parseXmModule } from '../src/app/audio/xmParser.js';
+import { decodeBase64Bytes, parseModuleBytes, parseXmModule } from '../src/app/audio/xmParser.js';
 import { XmAudioPlayer } from '../src/app/audio/xmPlayer.js';
 
 const tempRoots: string[] = [];
@@ -1539,5 +1541,26 @@ describe('In-place project and folder rename', () => {
 
     // Direct updateHubSummariesProto no-op when empty
     expect(updateHubSummariesProto(hubProtoPath, new Map())).toEqual({ updated: 0 });
+  });
+});
+
+describe('Amiga MOD & XM multi-track playlist', () => {
+  it('parses embedded h0ffman_-_drop_the_panic.mod as Track 1 and imploder.xm as Track 2 and steps playback ticks', () => {
+    expect(AMIGA_TRACKS[0]?.id).toBe('drop-the-panic');
+    expect(AMIGA_TRACKS[1]?.id).toBe('imploder');
+
+    const mod = parseModuleBytes(decodeBase64Bytes(DROP_THE_PANIC_MOD_BASE64));
+    expect(mod.channelCount).toBeGreaterThanOrEqual(4);
+    expect(mod.songLength).toBeGreaterThan(0);
+    expect(mod.patterns.length).toBeGreaterThan(0);
+    expect(mod.instruments.length).toBe(31);
+
+    const modPlayer = new XmAudioPlayer(mod);
+    modPlayer.stepTicks(24);
+    expect(modPlayer.getPositionInfo().totalOrders).toBe(mod.songLength);
+
+    const xm = parseModuleBytes(decodeBase64Bytes(IMPLODER_XM_BASE64));
+    expect(xm.songLength).toBeGreaterThan(0);
+    expect(xm.patterns.length).toBeGreaterThan(0);
   });
 });

@@ -208,3 +208,166 @@ export function parseXmModule(bytes: Uint8Array): XmModule {
     instruments,
   };
 }
+
+const MOD_CHANNEL_TAGS: Record<string, number> = {
+  'M.K.': 4,
+  'M!K!': 4,
+  FLT4: 4,
+  '4CHN': 4,
+  '6CHN': 6,
+  '8CHN': 8,
+  OCTA: 8,
+  CD81: 8,
+  '16CH': 16,
+  '32CH': 32,
+};
+
+function detectModChannels(bytes: Uint8Array): number {
+  if (bytes.length < 1084) return 0;
+  const tag = readAscii(bytes, 1080, 4);
+  if (MOD_CHANNEL_TAGS[tag]) return MOD_CHANNEL_TAGS[tag];
+  const chnMatch = /^(\d{1,2})CH$/i.exec(tag) || /^(\d)CHN$/i.exec(tag);
+  if (chnMatch) {
+    const n = Number(chnMatch[1]);
+    if (n >= 1 && n <= 32) return n;
+  }
+  return 0;
+}
+
+function amigaPeriodToXmNote(period: number): number {
+  if (period <= 0) return 0;
+  const note = Math.round(12 * Math.log2(1712 / period)) + 1;
+  return Math.max(1, Math.min(96, note));
+}
+
+export function parseModModule(bytes: Uint8Array): XmModule {
+  const channelCount = detectModChannels(bytes);
+  if (channelCount === 0) {
+    throw new Error('Unsupported ProTracker MOD signature');
+  }
+
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const title = readAscii(bytes, 0, 20);
+  const tag = readAscii(bytes, 1080, 4);
+
+  const sampleMeta: Array<{
+    name: string;
+    length: number;
+    finetune: number;
+    volume: number;
+    loopStart: number;
+    loopLength: number;
+  }> = [];
+
+  for (let i = 0; i < 31; i++) {
+    const off = 20 + i * 30;
+    const name = readAscii(bytes, off, 22);
+    const length = view.getUint16(off + 22, false) * 2;
+    const rawFine = bytes[off + 24] & 0x0f;
+    const signedFine = rawFine >= 8 ? rawFine - 16 : rawFine;
+    const volume = Math.min(64, bytes[off + 25]);
+    const loopStart = view.getUint16(off + 26, false) * 2;
+    const loopLength = view.getUint16(off + 28, false) * 2;
+    sampleMeta.push({
+      name,
+      length,
+      finetune: signedFine * 16,
+      volume,
+      loopStart,
+      loopLength,
+    });
+  }
+
+  const songLength = Math.max(1, Math.min(128, bytes[950] || 1));
+  const rawRestart = bytes[951] ?? 0;
+  const restartPosition = rawRestart < songLength ? rawRestart : 0;
+  const orderTable = bytes.slice(952, 952 + 128);
+
+  let maxPattern = 0;
+  for (let i = 0; i < songLength; i++) {
+    if (orderTable[i] > maxPattern) maxPattern = orderTable[i];
+  }
+  const patternCount = maxPattern + 1;
+
+  let pos = 1084;
+  const patterns: Array<{ rows: number; data: XmPatternCell[] }> = [];
+  for (let p = 0; p < patternCount; p++) {
+    const rows = 64;
+    const cells: XmPatternCell[] = new Array(rows * channelCount);
+    for (let idx = 0; idx < cells.length; idx++) {
+      if (pos + 3 >= bytes.length) {
+        cells[idx] = { note: 0, instrument: 0, volCol: 0, effect: 0, param: 0 };
+        continue;
+      }
+      const b0 = bytes[pos];
+      const b1 = bytes[pos + 1];
+      const b2 = bytes[pos + 2];
+      const b3 = bytes[pos + 3];
+      pos += 4;
+      const period = ((b0 & 0x0f) << 8) | b1;
+      const instrument = (b0 & 0xf0) | ((b2 >> 4) & 0x0f);
+      const effect = b2 & 0x0f;
+      const param = b3;
+      cells[idx] = {
+        note: amigaPeriodToXmNote(period),
+        instrument,
+        volCol: 0,
+        effect,
+        param,
+      };
+    }
+    patterns.push({ rows, data: cells });
+  }
+
+  const noteToSample = new Uint8Array(96);
+  const instruments: XmInstrument[] = sampleMeta.map((meta) => {
+    const avail = Math.max(0, Math.min(meta.length, bytes.length - pos));
+    const pcm = new Float32Array(avail);
+    for (let k = 0; k < avail; k++) {
+      pcm[k] = view.getInt8(pos + k) / 128;
+    }
+    pos += meta.length;
+
+    const hasLoop = meta.loopLength > 2 && meta.loopStart < avail;
+    const sample: XmSample = {
+      length: avail,
+      loopStart: hasLoop ? meta.loopStart : 0,
+      loopLength: hasLoop ? Math.min(meta.loopLength, avail - meta.loopStart) : 0,
+      loopType: hasLoop ? 1 : 0,
+      volume: meta.volume,
+      finetune: meta.finetune,
+      panning: 128,
+      relNote: 0,
+      pcm,
+    };
+    return {
+      name: meta.name,
+      samples: avail > 0 ? [sample] : [],
+      noteToSample,
+    };
+  });
+
+  return {
+    title,
+    tracker: `ProTracker (${tag})`,
+    songLength,
+    restartPosition,
+    channelCount,
+    patternCount,
+    instrumentCount: instruments.length,
+    linearPeriods: false,
+    defaultTempo: 6,
+    defaultBpm: 125,
+    orderTable: orderTable.slice(0, songLength),
+    patterns,
+    instruments,
+  };
+}
+
+export function parseModuleBytes(bytes: Uint8Array): XmModule {
+  const sig = readAscii(bytes, 0, 17);
+  if (sig.startsWith('Extended Module:')) {
+    return parseXmModule(bytes);
+  }
+  return parseModModule(bytes);
+}

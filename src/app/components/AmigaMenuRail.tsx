@@ -31,12 +31,18 @@ interface AmigaMenuRailProps {
   musicState?: 'playing' | 'blocked' | 'paused';
   musicVolume?: number;
   repeatMode?: XmRepeatMode;
+  trackName?: string;
+  cassetteLabel?: string;
+  trackFormat?: string;
+  trackIndex?: number;
+  trackCount?: number;
   musicOrder?: number;
   musicTotalOrders?: number;
   channelLevels?: number[];
   onChangeVolume?: (vol: number) => void;
   onSeekOrder?: (delta: number) => void;
   onCycleRepeat?: () => void;
+  onCycleTrack?: () => void;
   lsConnected: boolean;
   vaultRoot: string;
   busy: boolean;
@@ -63,12 +69,18 @@ export const AmigaMenuRail: React.FC<AmigaMenuRailProps> = ({
   musicState = 'paused',
   musicVolume = 0.65,
   repeatMode = 'song',
+  trackName = 'DROP_PANIC.MOD',
+  cassetteLabel = 'DROP THE PANIC.MOD',
+  trackFormat = 'MOD',
+  trackIndex = 0,
+  trackCount = 2,
   musicOrder = 0,
   musicTotalOrders = 64,
   channelLevels = [],
   onChangeVolume,
   onSeekOrder,
   onCycleRepeat,
+  onCycleTrack,
   lsConnected,
   vaultRoot,
   busy,
@@ -76,10 +88,10 @@ export const AmigaMenuRail: React.FC<AmigaMenuRailProps> = ({
 }) => {
   const musicLabel =
     musicState === 'playing'
-      ? 'XM Music: ON'
+      ? `${trackFormat} Music: ON`
       : musicState === 'blocked'
-        ? 'XM Music: PLAY'
-        : 'XM Music: OFF';
+        ? `${trackFormat} Music: PLAY`
+        : `${trackFormat} Music: OFF`;
 
   const items: AmigaMenuItem[] = [
     { id: 'dashboard', label: 'Dashboard', group: 0 },
@@ -155,12 +167,17 @@ export const AmigaMenuRail: React.FC<AmigaMenuRailProps> = ({
           musicState={musicState}
           musicVolume={musicVolume}
           repeatMode={repeatMode}
+          trackName={trackName}
+          cassetteLabel={cassetteLabel}
+          trackIndex={trackIndex}
+          trackCount={trackCount}
           order={musicOrder}
           totalOrders={musicTotalOrders}
           channelLevels={channelLevels}
           onTogglePlay={() => onSelect('toggle_music')}
           onSeekOrder={(delta) => onSeekOrder?.(delta)}
           onCycleRepeat={() => onCycleRepeat?.()}
+          onCycleTrack={onCycleTrack}
           onChangeVolume={(vol) => onChangeVolume?.(vol)}
         />
         <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6 }}>

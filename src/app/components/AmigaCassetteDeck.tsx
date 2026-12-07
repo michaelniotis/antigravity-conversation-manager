@@ -5,12 +5,17 @@ interface AmigaCassetteDeckProps {
   musicState: 'playing' | 'blocked' | 'paused';
   musicVolume: number;
   repeatMode: XmRepeatMode;
+  trackName?: string;
+  cassetteLabel?: string;
+  trackIndex?: number;
+  trackCount?: number;
   order: number;
   totalOrders: number;
   channelLevels: number[];
   onTogglePlay: () => void;
   onSeekOrder: (delta: number) => void;
   onCycleRepeat: () => void;
+  onCycleTrack?: () => void;
   onChangeVolume: (vol: number) => void;
 }
 
@@ -18,12 +23,17 @@ export const AmigaCassetteDeck: React.FC<AmigaCassetteDeckProps> = ({
   musicState,
   musicVolume,
   repeatMode,
+  trackName = 'DROP_PANIC.MOD',
+  cassetteLabel = 'DROP THE PANIC.MOD',
+  trackIndex = 0,
+  trackCount = 2,
   order,
   totalOrders,
   channelLevels,
   onTogglePlay,
   onSeekOrder,
   onCycleRepeat,
+  onCycleTrack,
   onChangeVolume,
 }) => {
   const [scrubDir, setScrubDir] = useState<-1 | 0 | 1>(0);
@@ -98,8 +108,33 @@ export const AmigaCassetteDeck: React.FC<AmigaCassetteDeckProps> = ({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 6 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 10, gap: 4 }}>
+        <span className="truncate" style={{ color: '#fde68a', fontWeight: 700 }} title={cassetteLabel}>
+          MOD: {trackName}
+        </span>
+        {trackCount > 1 && onCycleTrack && (
+          <button
+            type="button"
+            onClick={onCycleTrack}
+            title={`Switch module (${trackIndex + 1}/${trackCount})`}
+            style={{
+              padding: '1px 5px',
+              fontSize: 9,
+              fontWeight: 700,
+              fontFamily: 'inherit',
+              border: '1px solid #f59e0b',
+              background: '#2a1906',
+              color: '#fde68a',
+              cursor: 'pointer',
+              flexShrink: 0,
+            }}
+          >
+            TAPE {trackIndex + 1}/{trackCount} &raquo;
+          </button>
+        )}
+      </div>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 10 }}>
-        <span style={{ color: '#fde68a', fontWeight: 700 }}>MOD: IMPLODER.XM</span>
+        <span style={{ color: '#5ad2f4', fontSize: 9 }}>STATUS</span>
         <span style={{ color: musicState === 'playing' ? '#6ee7b7' : '#8db6f8', fontWeight: 700 }}>
           {stateTag} &bull; {posLabel}
         </span>
@@ -138,8 +173,8 @@ export const AmigaCassetteDeck: React.FC<AmigaCassetteDeckProps> = ({
 
         <rect x="18" y="10" width="184" height="22" rx="2" fill="url(#amigaCassetteLabel)" />
         <rect x="20" y="12" width="180" height="4" fill="#03131d" opacity="0.22" />
-        <text x="24" y="25" fill="#03131d" fontSize="8.5" fontWeight="900" fontFamily="monospace">
-          IMPLODER.XM C-60 AMIGA
+        <text x="24" y="25" fill="#03131d" fontSize="8" fontWeight="900" fontFamily="monospace">
+          {cassetteLabel}
         </text>
         <text x="196" y="25" textAnchor="end" fill="#03131d" fontSize="8" fontWeight="900" fontFamily="monospace">
           {posLabel}
