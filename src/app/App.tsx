@@ -240,7 +240,7 @@ export const App: React.FC = () => {
   }, []);
 
   const { app, isConnected, error } = useApp({
-    appInfo: { name: 'Conversation Manager', version: '1.0.1' },
+    appInfo: { name: 'Conversation Manager', version: '1.0.2' },
     capabilities: {},
     onAppCreated: (createdApp) => {
       createdApp.ontoolinput = (input) => {
@@ -667,15 +667,19 @@ export const App: React.FC = () => {
             onDeleteProject={async (params) => {
               setBusy(true);
               try {
-                const res = await callAppTool<{ deletedProject?: { deletedName?: string; deletedFolderPath?: string | null } }>(
-                  'app_delete_project',
-                  params,
-                );
+                const res = await callAppTool<{
+                  deletedProject?: {
+                    deletedName?: string;
+                    deletedFolderPath?: string | null;
+                    cleanedGarbageCount?: number;
+                  };
+                }>('app_delete_project', params);
                 const label = res?.deletedProject?.deletedName || params.confirmName || params.projectId;
+                const cleanedStubs = res?.deletedProject?.cleanedGarbageCount ?? 0;
                 setNavFilter({ projectId: 'ALL' });
                 setToast({
                   kind: 'success',
-                  text: `Deleted project "${label}"${params.deleteFolderFromDisk ? ' and its workspace folder' : ' (folder kept on disk)'}.`,
+                  text: `Deleted project "${label}"${params.deleteFolderFromDisk ? ' and its workspace folder' : ' (folder kept on disk)'}${cleanedStubs > 0 ? ` · cleaned ${cleanedStubs} garbage stub(s)` : ''}.`,
                 });
               } catch (err) {
                 setToast({ kind: 'danger', text: (err as Error).message });
@@ -693,10 +697,12 @@ export const App: React.FC = () => {
                 const r = res?.deleteEmptyResult;
                 const deletedCount = r?.deleted.length ?? params.projectIds.length;
                 const deletedFolders = r?.deleted.filter((d) => d.deletedFolderPath).length ?? 0;
+                const cleanedStubs = r?.cleanedGarbageCount ?? 0;
                 const skipped = r?.skippedNonEmptyFolders.length ?? 0;
                 const errCount = r?.errors.length ?? 0;
                 setNavFilter({ projectId: 'ALL' });
                 const details: string[] = [];
+                if (cleanedStubs > 0) details.push(`${cleanedStubs} garbage stub(s) cleaned`);
                 if (deletedFolders > 0) details.push(`${deletedFolders} empty folder(s) removed`);
                 if (skipped > 0) details.push(`${skipped} non-empty folder(s) kept on disk`);
                 if (errCount > 0) details.push(`${errCount} failed`);

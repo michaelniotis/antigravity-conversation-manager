@@ -85,6 +85,8 @@ export interface ProjectSummary {
   workspacePaths: string[];
   folderUris: string[];
   conversationCount: number;
+  nonGarbageConversationCount?: number;
+  garbageStubCount?: number;
   totalBytes: number;
   isVirtual: boolean;
   hasConfigFile?: boolean;
@@ -95,6 +97,7 @@ export interface DeleteEmptyProjectsResult {
   deleted: Array<{ projectId: string; name: string; deletedFolderPath: string | null }>;
   skippedNonEmptyFolders: Array<{ projectId: string; name: string; folderPath: string }>;
   errors: Array<{ projectId: string; error: string }>;
+  cleanedGarbageCount?: number;
 }
 
 export interface ConversationEntry {

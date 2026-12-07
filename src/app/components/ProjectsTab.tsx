@@ -330,9 +330,14 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
   const isProjectDeletable = (p: ProjectSummary) =>
     Boolean(p.hasConfigFile) &&
     !p.isSidecar &&
-    p.id !== 'outside-of-project' &&
-    p.id !== 'default-cli-project' &&
-    p.id !== 'orphan-brain-folders';
+    p.id !== 'orphan-brain-folders' &&
+    ((p.id !== 'outside-of-project' && p.id !== 'default-cli-project') ||
+      p.workspacePaths.length > 0);
+
+  const getNonGarbageCount = (p: ProjectSummary) =>
+    p.nonGarbageConversationCount ?? p.conversationCount;
+
+  const getGarbageStubCount = (p: ProjectSummary) => p.garbageStubCount ?? 0;
 
   const realProjects = useMemo(
     () => projects.filter((p) => !p.isVirtual && p.workspacePaths.length > 0),
@@ -340,7 +345,7 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
   );
 
   const deletableEmptyProjects = useMemo(
-    () => projects.filter((p) => isProjectDeletable(p) && p.conversationCount === 0),
+    () => projects.filter((p) => isProjectDeletable(p) && getNonGarbageCount(p) === 0),
     [projects],
   );
 
@@ -512,12 +517,16 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                       <Pencil size={11} />
                     </button>
                   )}
-                  {isProjectDeletable(p) && p.conversationCount === 0 && (
+                  {isProjectDeletable(p) && getNonGarbageCount(p) === 0 && (
                     <button
                       type="button"
                       className="btn sm danger"
                       disabled={busy}
-                      title={`Delete empty project ${p.name}`}
+                      title={
+                        getGarbageStubCount(p) > 0
+                          ? `Delete empty project ${p.name} (auto-cleans ${getGarbageStubCount(p)} garbage stub(s))`
+                          : `Delete empty project ${p.name}`
+                      }
                       onClick={(e) => {
                         e.stopPropagation();
                         setDeleteProjectModal({
@@ -631,11 +640,13 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                 {isProjectDeletable(selectedProject) && (
                     <button
                       className="btn sm danger"
-                      disabled={busy || selectedProject.conversationCount > 0}
+                      disabled={busy || getNonGarbageCount(selectedProject) > 0}
                       title={
-                        selectedProject.conversationCount > 0
-                          ? 'Move or delete all conversations in this project before deleting'
-                          : 'Delete empty project registration'
+                        getNonGarbageCount(selectedProject) > 0
+                          ? `Move or delete all ${getNonGarbageCount(selectedProject)} real conversation(s) in this project before deleting`
+                          : getGarbageStubCount(selectedProject) > 0
+                            ? `Delete empty project registration (auto-cleans ${getGarbageStubCount(selectedProject)} garbage stub(s))`
+                            : 'Delete empty project registration'
                       }
                       onClick={() =>
                         setDeleteProjectModal({
@@ -1410,7 +1421,10 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                 </button>
               </div>
               <div className="banner warning">
-                This project has 0 conversations. By default, only its ~/.gemini/config/projects/ registration is removed and files on disk remain untouched.
+                This project has 0 real conversations
+                {getGarbageStubCount(deleteProjectModal.project) > 0
+                  ? ` (${getGarbageStubCount(deleteProjectModal.project)} empty 0 B garbage stub(s) will also be cleaned automatically)`
+                  : ''}. By default, only its ~/.gemini/config/projects/ registration is removed and files on disk remain untouched.
               </div>
               {wsPath && (
                 <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>

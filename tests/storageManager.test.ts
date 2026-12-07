@@ -683,6 +683,49 @@ describe('Project rename, rebind, and delete guards', () => {
     expect(bulkRes.errors).toHaveLength(1);
     expect(bulkRes.errors[0].projectId).toBe(env.projId);
     expect(env.state.getConfig().workspaceBookmarks).toEqual([rebindTarget]);
+
+    // 9. Workspace-bound default-cli-project with 0 B garbage stub deletes cleanly & auto-cleans stub; unbound rejects
+    const boundCliDir = path.join(projectsRoot, 'Delete');
+    fs.mkdirSync(boundCliDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(env.paths.projectsDir, 'default-cli-project.json'),
+      JSON.stringify({
+        id: 'default-cli-project',
+        name: 'Delete',
+        projectResources: { resources: [{ folderUri: pathToFolderUri(boundCliDir) }] },
+      }),
+      'utf8',
+    );
+    const stubId = '11111111-1111-4111-8111-111111111111';
+    const stubDb = new DatabaseSync(env.paths.summariesDb);
+    stubDb
+      .prepare(
+        `INSERT INTO conversation_summaries (conversation_id, title, preview, step_count, last_modified_time, workspace_uris, status, source, project_id)
+         VALUES (?, ?, ?, 0, datetime('now'), ?, 'IDLE', 'antigravity-cli', 'default-cli-project')`,
+      )
+      .run(stubId, 'Ghost Stub', '', JSON.stringify([pathToFolderUri(boundCliDir)]));
+    stubDb.close();
+
+    const listedWithStub = await projSvc.listProjectsAndConversations({ includeArchived: true });
+    const cliDeleteProj = listedWithStub.projects.find((p) => p.id === 'default-cli-project');
+    expect(cliDeleteProj?.name).toBe('Delete');
+    expect(cliDeleteProj?.nonGarbageConversationCount).toBe(0);
+    expect(cliDeleteProj?.garbageStubCount).toBe(1);
+
+    const delBoundCli = await projSvc.deleteProject({ projectId: 'default-cli-project' });
+    expect(delBoundCli.deletedProjectId).toBe('default-cli-project');
+    expect(delBoundCli.cleanedGarbageCount).toBe(1);
+    expect(fs.existsSync(path.join(env.paths.projectsDir, 'default-cli-project.json'))).toBe(false);
+
+    // Unbound default-cli-project.json still rejected
+    fs.writeFileSync(
+      path.join(env.paths.projectsDir, 'default-cli-project.json'),
+      JSON.stringify({ id: 'default-cli-project', name: 'CLI Project', projectResources: { resources: [] } }),
+      'utf8',
+    );
+    await expect(projSvc.deleteProject({ projectId: 'default-cli-project' })).rejects.toThrow(
+      /built-in or sidecar/i,
+    );
   });
 });
 

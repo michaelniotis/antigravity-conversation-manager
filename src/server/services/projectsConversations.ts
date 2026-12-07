@@ -218,6 +218,8 @@ export class ProjectsConversationsService {
             workspacePaths,
             folderUris,
             conversationCount: 0,
+            nonGarbageConversationCount: 0,
+            garbageStubCount: 0,
             totalBytes: 0,
             isVirtual: workspacePaths.length === 0,
             hasConfigFile: true,
@@ -532,12 +534,19 @@ export class ProjectsConversationsService {
           workspacePaths: conv.workspacePath ? [conv.workspacePath] : [],
           folderUris: [],
           conversationCount: 0,
+          nonGarbageConversationCount: 0,
+          garbageStubCount: 0,
           totalBytes: 0,
           isVirtual: !conv.workspacePath,
         };
         projectMap.set(conv.projectId, proj);
       }
       proj.conversationCount += 1;
+      if (this.isDeletableGarbageStub(conv)) {
+        proj.garbageStubCount = (proj.garbageStubCount ?? 0) + 1;
+      } else {
+        proj.nonGarbageConversationCount = (proj.nonGarbageConversationCount ?? 0) + 1;
+      }
       proj.totalBytes += conv.totalBytes;
     }
 
@@ -1490,6 +1499,15 @@ export class ProjectsConversationsService {
     };
   }
 
+  private isDeletableGarbageStub(c: ConversationEntry): boolean {
+    return (
+      Boolean(c.isGhost || c.isGarbageStub) &&
+      c.source !== 'orphan' &&
+      c.totalBytes === 0 &&
+      c.runState !== 'RUN_STATE_RUNNING'
+    );
+  }
+
   private removeProjectRegistration(
     projectId: string,
     opts: {
@@ -1510,11 +1528,17 @@ export class ProjectsConversationsService {
     }
     const rawProj = JSON.parse(fs.readFileSync(projectJsonPath, 'utf8')) as RawProjectFile;
 
-    if (
+    const firstUri = rawProj.projectResources?.resources?.[0]?.folderUri || '';
+    const workspacePath = firstUri ? path.resolve(folderUriToPath(firstUri)) : null;
+
+    const isBuiltInId =
       projectId === 'outside-of-project' ||
       projectId === 'default-cli-project' ||
+      projectId === 'orphan-brain-folders';
+    if (
+      rawProj.sidecar ||
       projectId === 'orphan-brain-folders' ||
-      rawProj.sidecar
+      (isBuiltInId && !workspacePath)
     ) {
       throw new Error(`Cannot delete built-in or sidecar project "${projectId}".`);
     }
@@ -1531,9 +1555,6 @@ export class ProjectsConversationsService {
         `Cannot delete project "${projName}": it still has ${opts.conversationCount} conversation(s). Move or delete them first.`,
       );
     }
-
-    const firstUri = rawProj.projectResources?.resources?.[0]?.folderUri || '';
-    const workspacePath = firstUri ? path.resolve(folderUriToPath(firstUri)) : null;
 
     let deletedFolderPath: string | null = null;
     let skippedNonEmptyFolderPath: string | null = null;
@@ -1585,16 +1606,28 @@ export class ProjectsConversationsService {
     projectId: string;
     confirmName?: string;
     deleteFolderFromDisk?: boolean;
-  }): Promise<{ deletedProjectId: string; deletedName: string; deletedFolderPath: string | null }> {
+  }): Promise<{
+    deletedProjectId: string;
+    deletedName: string;
+    deletedFolderPath: string | null;
+    cleanedGarbageCount?: number;
+  }> {
     const { conversations } = await this.listProjectsAndConversations({
       projectId: params.projectId,
       includeArchived: true,
     });
+    const garbageIds = conversations
+      .filter((c) => this.isDeletableGarbageStub(c))
+      .map((c) => c.id);
+    const nonGarbageCount = conversations.length - garbageIds.length;
     const res = this.removeProjectRegistration(params.projectId, {
       confirmName: params.confirmName,
-      conversationCount: conversations.length,
+      conversationCount: nonGarbageCount,
       folderDeleteMode: params.deleteFolderFromDisk ? 'any_non_protected' : 'none',
     });
+    if (garbageIds.length > 0) {
+      this.deleteLocalConversationData(garbageIds);
+    }
     if (res.removedWorkspacePath) {
       this.removeWorkspaceBookmarks([res.removedWorkspacePath]);
     }
@@ -1602,6 +1635,7 @@ export class ProjectsConversationsService {
       deletedProjectId: res.deletedProjectId,
       deletedName: res.deletedName,
       deletedFolderPath: res.deletedFolderPath,
+      cleanedGarbageCount: garbageIds.length,
     };
   }
 
@@ -1613,20 +1647,31 @@ export class ProjectsConversationsService {
     const { conversations } = await this.listProjectsAndConversations({
       includeArchived: true,
     });
-    const countsByProject = new Map<string, number>();
+    const nonGarbageByProject = new Map<string, number>();
+    const garbageIdsByProject = new Map<string, string[]>();
     for (const conv of conversations) {
-      countsByProject.set(conv.projectId, (countsByProject.get(conv.projectId) ?? 0) + 1);
+      if (this.isDeletableGarbageStub(conv)) {
+        const list = garbageIdsByProject.get(conv.projectId) ?? [];
+        list.push(conv.id);
+        garbageIdsByProject.set(conv.projectId, list);
+      } else {
+        nonGarbageByProject.set(
+          conv.projectId,
+          (nonGarbageByProject.get(conv.projectId) ?? 0) + 1,
+        );
+      }
     }
 
     const deleted: DeleteEmptyProjectsResult['deleted'] = [];
     const skippedNonEmptyFolders: DeleteEmptyProjectsResult['skippedNonEmptyFolders'] = [];
     const errors: DeleteEmptyProjectsResult['errors'] = [];
     const removedWorkspacePaths: string[] = [];
+    const garbageIdsToClean: string[] = [];
 
     for (const projectId of uniqueIds) {
       try {
         const res = this.removeProjectRegistration(projectId, {
-          conversationCount: countsByProject.get(projectId) ?? 0,
+          conversationCount: nonGarbageByProject.get(projectId) ?? 0,
           folderDeleteMode: params.deleteEmptyFoldersFromDisk ? 'empty_only' : 'none',
         });
         deleted.push({
@@ -1634,6 +1679,10 @@ export class ProjectsConversationsService {
           name: res.deletedName,
           deletedFolderPath: res.deletedFolderPath,
         });
+        const stubIds = garbageIdsByProject.get(projectId);
+        if (stubIds?.length) {
+          garbageIdsToClean.push(...stubIds);
+        }
         if (res.skippedNonEmptyFolderPath) {
           skippedNonEmptyFolders.push({
             projectId: res.deletedProjectId,
@@ -1652,8 +1701,17 @@ export class ProjectsConversationsService {
       }
     }
 
+    const uniqueGarbageIds = Array.from(new Set(garbageIdsToClean));
+    if (uniqueGarbageIds.length > 0) {
+      this.deleteLocalConversationData(uniqueGarbageIds);
+    }
     this.removeWorkspaceBookmarks(removedWorkspacePaths);
-    return { deleted, skippedNonEmptyFolders, errors };
+    return {
+      deleted,
+      skippedNonEmptyFolders,
+      errors,
+      cleanedGarbageCount: uniqueGarbageIds.length,
+    };
   }
 
   scanGarbage(precomputedConversations?: ConversationEntry[]): GarbageReport {

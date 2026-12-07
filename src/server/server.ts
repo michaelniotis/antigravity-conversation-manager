@@ -104,7 +104,7 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
 
   const server = new McpServer({
     name: 'conversation-manager',
-    version: '1.0.1',
+    version: '1.0.2',
   });
 
   async function buildOverview(
