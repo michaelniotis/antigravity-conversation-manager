@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { SCROLLER_FONT_DATA_URL, SCROLLER_GLYPH_MAP } from '../assets/scrollerBitmapFont';
 import { WARRIOR_MEDALLION_DATA_URL } from '../assets/warriorMedallion';
 import { formatBytes } from '../utils';
 
@@ -22,12 +23,22 @@ function drawSineChar(
   flipSpin: number,
   alpha: number,
   mirrored: boolean,
+  fontImg: HTMLImageElement | null,
 ): void {
   ctx.save();
   ctx.translate(x, y);
   if (mirrored) ctx.scale(1, -0.58);
   ctx.rotate(angle);
   ctx.scale(flipSpin, 1);
+  ctx.globalAlpha = alpha;
+
+  const slot = fontImg ? SCROLLER_GLYPH_MAP[ch.toUpperCase()] : undefined;
+  if (fontImg && slot) {
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(fontImg, slot[0] * 32, slot[1] * 32, 32, 32, -20, -20, 40, 40);
+    ctx.restore();
+    return;
+  }
 
   ctx.font = '900 32px Impact, "Arial Black", sans-serif';
   ctx.textAlign = 'center';
@@ -40,7 +51,6 @@ function drawSineChar(
   grad.addColorStop(0.72, '#c8b8ff');
   grad.addColorStop(1.0, '#362d7a');
 
-  ctx.globalAlpha = alpha;
   ctx.lineWidth = 4;
   ctx.strokeStyle = '#02060d';
   ctx.strokeText(ch, 0, 0);
@@ -85,6 +95,13 @@ export const AmigaHeroBanner: React.FC<AmigaHeroBannerProps> = ({
       portraitReady = true;
     };
     portraitImg.src = WARRIOR_MEDALLION_DATA_URL;
+
+    const fontImg = new Image();
+    let fontReady = false;
+    fontImg.onload = () => {
+      fontReady = true;
+    };
+    fontImg.src = SCROLLER_FONT_DATA_URL;
 
     const stars = Array.from({ length: 110 }, () => ({
       x: Math.random(),
@@ -140,7 +157,7 @@ export const AmigaHeroBanner: React.FC<AmigaHeroBannerProps> = ({
       ctx.rect(0, 0, scrollerW + 6, h);
       ctx.clip();
 
-      const charStep = 23;
+      const charStep = 36;
       const totalWidth = SCROLL_TEXT.length * charStep;
       const mirrorFloor = h * 0.76;
 
@@ -148,7 +165,7 @@ export const AmigaHeroBanner: React.FC<AmigaHeroBannerProps> = ({
         const ch = SCROLL_TEXT[i];
         if (ch === ' ') continue;
         const cx = (((i * charStep - scrollPx) % totalWidth) + totalWidth) % totalWidth - charStep;
-        if (cx < -30 || cx > scrollerW + 30) continue;
+        if (cx < -44 || cx > scrollerW + 44) continue;
 
         const waveArg = cx * 0.0145 + t * 2.7;
         const cy = h * 0.41 + Math.sin(waveArg) * 30;
@@ -157,8 +174,9 @@ export const AmigaHeroBanner: React.FC<AmigaHeroBannerProps> = ({
         const flipScale = 0.78 + 0.22 * Math.abs(spinPhase);
 
         const reflY = mirrorFloor + (mirrorFloor - cy) * 0.36;
-        drawSineChar(ctx, ch, cx, reflY, -slopeAngle * 0.8, flipScale, 0.28, true);
-        drawSineChar(ctx, ch, cx, cy, slopeAngle, flipScale, 1.0, false);
+        const activeFont = fontReady ? fontImg : null;
+        drawSineChar(ctx, ch, cx, reflY, -slopeAngle * 0.8, flipScale, 0.28, true, activeFont);
+        drawSineChar(ctx, ch, cx, cy, slopeAngle, flipScale, 1.0, false, activeFont);
       }
       ctx.restore();
 
