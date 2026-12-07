@@ -1,4 +1,4 @@
-import type { XmModule, XmRepeatMode, XmSample } from './xmParser.js';
+import type { XmModule, XmPatternCell, XmRepeatMode, XmSample } from './xmParser.js';
 export {
   decodeBase64Bytes,
   parseModModule,
@@ -62,6 +62,8 @@ interface ChannelState {
   vibPos: number;
   lastVolSlide: number;
   lastOffset: number;
+  delayTick: number;
+  delayedCell: XmPatternCell | null;
   meter: number;
 }
 
@@ -82,6 +84,9 @@ export class XmAudioPlayer {
   private samplesUntilTick = 0;
   private pendingJumpOrder: number | null = null;
   private pendingBreakRow: number | null = null;
+  private patternLoopRow = 0;
+  private patternLoopCount = 0;
+  private pendingLoopRow: number | null = null;
   private channels: ChannelState[] = [];
 
   constructor(module: XmModule) {
@@ -114,6 +119,8 @@ export class XmAudioPlayer {
       vibPos: 0,
       lastVolSlide: 0,
       lastOffset: 0,
+      delayTick: 0,
+      delayedCell: null,
       meter: 0,
     }));
   }
@@ -127,6 +134,9 @@ export class XmAudioPlayer {
     this.samplesUntilTick = 0;
     this.pendingJumpOrder = null;
     this.pendingBreakRow = null;
+    this.patternLoopRow = 0;
+    this.patternLoopCount = 0;
+    this.pendingLoopRow = null;
     this.channels = this.createChannels();
   }
 
@@ -189,11 +199,21 @@ export class XmAudioPlayer {
     this.row = 0;
     this.tick = 0;
     this.samplesUntilTick = 0;
+    this.patternLoopRow = 0;
+    this.patternLoopCount = 0;
+    this.pendingLoopRow = null;
     for (const ch of this.channels) {
       ch.active = false;
+      ch.delayTick = 0;
+      ch.delayedCell = null;
       ch.meter = 0;
     }
     return this.orderPos;
+  }
+
+  renderFrames(left: Float32Array, right: Float32Array, sampleRate = 44100): void {
+    this.playing = true;
+    this.mixAudio(left, right, sampleRate);
   }
 
   stepTicks(count: number): void {
@@ -290,7 +310,7 @@ export class XmAudioPlayer {
     if (this.module.linearPeriods) {
       return Math.max(1, 7680 - realNote * 64 - sample.finetune / 2);
     }
-    const base = 1712 * Math.pow(2, -realNote / 12) * Math.pow(2, -sample.finetune / (12 * 128));
+    const base = 1712 * Math.pow(2, -(realNote - 48) / 12) * Math.pow(2, -sample.finetune / (12 * 128));
     return Math.max(28, base);
   }
 
@@ -299,6 +319,53 @@ export class XmAudioPlayer {
       return 8363 * Math.pow(2, (4608 - period) / 768);
     }
     return (8363 * 1712) / Math.max(28, period);
+  }
+
+  private triggerNoteAndVolume(c: number, ch: ChannelState, cell: XmPatternCell): void {
+    if (cell.instrument > 0) {
+      ch.instIdx = cell.instrument;
+    }
+
+    const inst = ch.instIdx > 0 ? this.module.instruments[ch.instIdx - 1] : undefined;
+    const isTonePorta = cell.effect === 0x03 || (cell.volCol >= 0xf0 && cell.volCol <= 0xff);
+
+    if (cell.note === 97) {
+      ch.active = false;
+      return;
+    }
+
+    if (cell.note > 0 && cell.note < 97 && inst && inst.samples.length > 0) {
+      const sIdx = inst.noteToSample[cell.note - 1] ?? 0;
+      const sample = inst.samples[sIdx] ?? inst.samples[0];
+      if (sample && sample.length > 0) {
+        const p = this.noteToPeriod(cell.note, sample);
+        ch.targetPeriod = p;
+        if (!isTonePorta || !ch.active) {
+          ch.sample = sample;
+          ch.note = cell.note;
+          ch.period = p;
+          ch.samplePos = 0;
+          ch.loopDir = 1;
+          ch.active = true;
+          ch.vibPos = 0;
+        }
+        if (cell.instrument > 0) {
+          ch.volume = sample.volume;
+          ch.pan = (c % 2 === 0 ? 0.3 : 0.7) * 0.7 + (sample.panning / 255) * 0.3;
+        }
+      }
+    } else if (cell.instrument > 0 && ch.sample) {
+      ch.volume = ch.sample.volume;
+    }
+
+    // Tick-0 volume column
+    if (cell.volCol >= 0x10 && cell.volCol <= 0x50) {
+      ch.volume = cell.volCol - 0x10;
+    } else if (cell.volCol >= 0x80 && cell.volCol <= 0x8f) {
+      ch.volume = Math.max(0, ch.volume - (cell.volCol & 0x0f));
+    } else if (cell.volCol >= 0x90 && cell.volCol <= 0x9f) {
+      ch.volume = Math.min(64, ch.volume + (cell.volCol & 0x0f));
+    }
   }
 
   private processRow(): void {
@@ -314,51 +381,21 @@ export class XmAudioPlayer {
       ch.effect = cell.effect;
       ch.param = cell.param;
       ch.volCol = cell.volCol;
+      ch.delayTick = 0;
+      ch.delayedCell = null;
 
-      if (cell.instrument > 0) {
-        ch.instIdx = cell.instrument;
-      }
-
-      const inst = ch.instIdx > 0 ? this.module.instruments[ch.instIdx - 1] : undefined;
-      const isTonePorta = cell.effect === 0x03 || (cell.volCol >= 0xf0 && cell.volCol <= 0xff);
-
-      if (cell.note === 97) {
-        ch.active = false;
-        continue;
-      }
-
-      if (cell.note > 0 && cell.note < 97 && inst && inst.samples.length > 0) {
-        const sIdx = inst.noteToSample[cell.note - 1] ?? 0;
-        const sample = inst.samples[sIdx] ?? inst.samples[0];
-        if (sample && sample.length > 0) {
-          const p = this.noteToPeriod(cell.note, sample);
-          ch.targetPeriod = p;
-          if (!isTonePorta || !ch.active) {
-            ch.sample = sample;
-            ch.note = cell.note;
-            ch.period = p;
-            ch.samplePos = 0;
-            ch.loopDir = 1;
-            ch.active = true;
-            ch.vibPos = 0;
-          }
-          if (cell.instrument > 0) {
-            ch.volume = sample.volume;
-            ch.pan = (c % 2 === 0 ? 0.3 : 0.7) * 0.7 + (sample.panning / 255) * 0.3;
-          }
+      // EDx: Note Delay — defer note/instrument trigger until tick x
+      if (cell.effect === 0x0e && ((cell.param >> 4) & 0x0f) === 0x0d) {
+        const delay = cell.param & 0x0f;
+        if (delay > 0) {
+          ch.delayTick = delay;
+          ch.delayedCell = cell;
+          continue;
         }
-      } else if (cell.instrument > 0 && ch.sample) {
-        ch.volume = ch.sample.volume;
       }
 
-      // Tick-0 volume column
-      if (cell.volCol >= 0x10 && cell.volCol <= 0x50) {
-        ch.volume = cell.volCol - 0x10;
-      } else if (cell.volCol >= 0x80 && cell.volCol <= 0x8f) {
-        ch.volume = Math.max(0, ch.volume - (cell.volCol & 0x0f));
-      } else if (cell.volCol >= 0x90 && cell.volCol <= 0x9f) {
-        ch.volume = Math.min(64, ch.volume + (cell.volCol & 0x0f));
-      }
+      this.triggerNoteAndVolume(c, ch, cell);
+      if (cell.note === 97) continue;
 
       // Tick-0 effects
       switch (cell.effect) {
@@ -401,6 +438,36 @@ export class XmAudioPlayer {
             ((cell.param >> 4) & 0x0f) * 10 + (cell.param & 0x0f),
           );
           break;
+        case 0x0e: {
+          const sub = (cell.param >> 4) & 0x0f;
+          const arg = cell.param & 0x0f;
+          if (sub === 0x01) {
+            ch.period = Math.max(1, ch.period - arg * 4);
+          } else if (sub === 0x02) {
+            ch.period = Math.min(10000, ch.period + arg * 4);
+          } else if (sub === 0x06) {
+            if (arg === 0) {
+              this.patternLoopRow = this.row;
+            } else {
+              if (this.patternLoopCount === 0) {
+                this.patternLoopCount = arg;
+                this.pendingLoopRow = this.patternLoopRow;
+              } else {
+                this.patternLoopCount -= 1;
+                if (this.patternLoopCount > 0) {
+                  this.pendingLoopRow = this.patternLoopRow;
+                }
+              }
+            }
+          } else if (sub === 0x0a) {
+            ch.volume = Math.min(64, ch.volume + arg);
+          } else if (sub === 0x0b) {
+            ch.volume = Math.max(0, ch.volume - arg);
+          } else if (sub === 0x0c && arg === 0) {
+            ch.volume = 0;
+          }
+          break;
+        }
         case 0x0f:
           if (cell.param > 0) {
             if (cell.param < 32) this.speed = cell.param;
@@ -417,7 +484,14 @@ export class XmAudioPlayer {
     if (this.tick === 0) {
       this.processRow();
     } else {
-      for (const ch of this.channels) {
+      for (let c = 0; c < this.channels.length; c++) {
+        const ch = this.channels[c];
+        if (ch.delayedCell && this.tick === ch.delayTick) {
+          this.triggerNoteAndVolume(c, ch, ch.delayedCell);
+          ch.delayedCell = null;
+          ch.delayTick = 0;
+        }
+
         // Volume column slides on tick > 0
         if (ch.volCol >= 0x60 && ch.volCol <= 0x6f) {
           ch.volume = Math.max(0, ch.volume - (ch.volCol & 0x0f));
@@ -451,6 +525,18 @@ export class XmAudioPlayer {
             else ch.volume = Math.max(0, ch.volume - down);
             break;
           }
+          case 0x0e: {
+            const sub = (ch.param >> 4) & 0x0f;
+            const arg = ch.param & 0x0f;
+            if (sub === 0x09 && arg > 0 && this.tick % arg === 0) {
+              ch.samplePos = 0;
+              ch.loopDir = 1;
+              ch.active = Boolean(ch.sample);
+            } else if (sub === 0x0c && this.tick === arg) {
+              ch.volume = 0;
+            }
+            break;
+          }
           default:
             break;
         }
@@ -462,10 +548,19 @@ export class XmAudioPlayer {
       this.tick = 0;
       const jumpOrder = this.pendingJumpOrder;
       const breakRow = this.pendingBreakRow;
+      const loopRow = this.pendingLoopRow;
       this.pendingJumpOrder = null;
       this.pendingBreakRow = null;
+      this.pendingLoopRow = null;
+
+      if (loopRow !== null && jumpOrder === null && breakRow === null) {
+        this.row = loopRow;
+        return;
+      }
 
       if (jumpOrder !== null || breakRow !== null) {
+        this.patternLoopRow = 0;
+        this.patternLoopCount = 0;
         if (this.repeatMode === 'pattern') {
           this.row = breakRow ?? 0;
           return;
@@ -494,6 +589,8 @@ export class XmAudioPlayer {
       this.row += 1;
       if (this.row >= curRows) {
         this.row = 0;
+        this.patternLoopRow = 0;
+        this.patternLoopCount = 0;
         if (this.repeatMode === 'pattern') {
           return;
         }

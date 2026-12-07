@@ -236,7 +236,8 @@ function detectModChannels(bytes: Uint8Array): number {
 
 function amigaPeriodToXmNote(period: number): number {
   if (period <= 0) return 0;
-  const note = Math.round(12 * Math.log2(1712 / period)) + 1;
+  // ProTracker C-2 (period 428) corresponds to XM C-4 (note 49, 8363 Hz)
+  const note = Math.round(12 * Math.log2(6848 / period)) + 1;
   return Math.max(1, Math.min(96, note));
 }
 
