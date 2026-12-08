@@ -97,7 +97,7 @@ export const AmigaMenuRail: React.FC<AmigaMenuRailProps> = ({
     { id: 'dashboard', label: 'Dashboard', group: 0 },
     { id: 'all_conversations', label: 'All Conversations', group: 1 },
     { id: 'projects', label: `Projects (${projectCount})`, group: 1 },
-    { id: 'vault', label: 'HDD Vault', group: 1 },
+    { id: 'vault', label: 'Skill Vault', group: 1 },
     { id: 'artifacts', label: 'Artifacts', group: 1 },
     { id: 'clean_garbage', label: `Clean Garbage (${garbageCount})`, group: 2 },
     { id: 'config', label: 'Config', group: 2 },

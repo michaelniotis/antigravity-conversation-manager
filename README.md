@@ -5,7 +5,7 @@
 An MCP App plugin for **Google Antigravity** to inspect, organize, migrate, back up, and clean Antigravity projects, conversations, transcripts, skill junctions, and heavy workspace artifacts — with an interactive webview UI inside Antigravity and structured tools for the agent.
 
 > **Repository:** <https://github.com/michaelniotis/antigravity-conversation-manager>  
-> **Latest Release:** [`v1.0.4`](https://github.com/michaelniotis/antigravity-conversation-manager/releases/tag/v1.0.4) &bull; [**Download `conversation-manager-bundle.zip`**](https://github.com/michaelniotis/antigravity-conversation-manager/releases/download/v1.0.4/conversation-manager-bundle.zip)  
+> **Latest Release:** [`v1.0.5`](https://github.com/michaelniotis/antigravity-conversation-manager/releases/tag/v1.0.5) &bull; [**Download `conversation-manager-bundle.zip`**](https://github.com/michaelniotis/antigravity-conversation-manager/releases/download/v1.0.5/conversation-manager-bundle.zip)  
 > **Author:** [Michael Niotis](https://github.com/michaelniotis) &bull; **License:** [GNU GPLv3](LICENSE)
 
 ---
@@ -26,9 +26,9 @@ An MCP App plugin for **Google Antigravity** to inspect, organize, migrate, back
 - **Project Folder Migration & Compressed Backups**
   - Migrates entire project workspace folders cleanly (including cross-drive copies with read-only attribute handling), optionally leaves a junction (`leave_junction`) or deletes source (`delete_source`), or rebinds an existing project JSON when a folder moved manually.
   - Creates inspectable `.zip` and `.tar.gz` backups for individual conversations or entire projects and supports restore/deletion from backup history.
-- **HDD Skill Vault & Heavy Artifact Offloading**
-  - Links/unlinks skills between a configurable Vault root and global/workspace `.gemini/skills` directories via Windows NTFS junctions (`mklink /J`) while protecting local non-junction skills.
-  - Archives oversized media/artifact folders from `brain/` or `recordings/` into the Vault with SHA checksum tracking and one-click restore.
+- **Skill Vault & Heavy Artifact Offloading**
+  - Links/unlinks skills between a configurable Skill Vault root and global/workspace `.gemini/skills` directories via Windows NTFS junctions (`mklink /J`) while protecting local non-junction skills.
+  - Archives oversized media/artifact folders from `brain/` or `recordings/` into the Skill Vault with SHA checksum tracking and one-click restore.
 - **Offline Transcript Preview**
   - Reads and searches paginated `transcript.jsonl` steps and opens referenced artifacts inside Antigravity.
 
@@ -63,7 +63,7 @@ An MCP App plugin for **Google Antigravity** to inspect, organize, migrate, back
 ### Option A: Quick Install from GitHub Release (No Build Required)
 
 1. Verify **Node.js `22.5+`** is installed on your machine and available on `PATH` (required for built-in `node:sqlite`).
-2. Download **`conversation-manager-bundle.zip`** directly from the [Latest Release (`v1.0.4`)](https://github.com/michaelniotis/antigravity-conversation-manager/releases/download/v1.0.4/conversation-manager-bundle.zip) (or the [v1.0.4 Release page](https://github.com/michaelniotis/antigravity-conversation-manager/releases/tag/v1.0.4)).
+2. Download **`conversation-manager-bundle.zip`** directly from the [Latest Release (`v1.0.5`)](https://github.com/michaelniotis/antigravity-conversation-manager/releases/download/v1.0.5/conversation-manager-bundle.zip) (or the [v1.0.5 Release page](https://github.com/michaelniotis/antigravity-conversation-manager/releases/tag/v1.0.5)).
    - The portable zip contains just **4 self-contained files** (`plugin.json`, `mcp_config.json`, `server.mjs` with all dependencies & gzipped UI embedded, and `assets/logo.svg`). No `npm install` or `node_modules` is required.
 3. Extract directly into your Antigravity global plugins directory (`plugin.json` must sit directly inside `conversation-manager/`, not nested in an extra folder):
 

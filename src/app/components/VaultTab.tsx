@@ -147,8 +147,8 @@ export const VaultTab: React.FC<VaultTabProps> = ({
     <div className="list-stack" style={{ gap: 12 }}>
       <div className="card">
         <div className="card-header">
-          <span style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <strong>HDD Vault:</strong>
+            <span style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <strong>Skill Vault:</strong>
             <span className="mono">{vaultOverview.config.vaultRoot}</span>
             {vaultOverview.vaultDrive && (
               <span className="badge info tabular">
@@ -170,7 +170,7 @@ export const VaultTab: React.FC<VaultTabProps> = ({
       <div className="split-2 split-equal">
         <div className="card">
           <div className="card-header">
-            <span>Vault Skills Library ({vaultOverview.vaultSkills.length})</span>
+            <span>Skill Vault Library ({vaultOverview.vaultSkills.length})</span>
             <button
               className="btn sm primary"
               disabled={busy}
@@ -228,7 +228,7 @@ export const VaultTab: React.FC<VaultTabProps> = ({
             ))}
             {vaultOverview.vaultSkills.length === 0 && (
               <div className="stat-label">
-                No skills in Vault yet. Adopt a local skill from ~/.gemini/config/skills/ or click "New Skill".
+                No skills in Skill Vault yet. Adopt a local skill from ~/.gemini/config/skills/ or click "New Skill".
               </div>
             )}
           </div>
@@ -290,7 +290,7 @@ export const VaultTab: React.FC<VaultTabProps> = ({
         <div className="modal-backdrop" onClick={() => setShowCreateModal(false)}>
           <div className="modal-box" onClick={(e) => e.stopPropagation()}>
             <div className="card-header">
-              <span>Create Skill Scaffold in HDD Vault</span>
+              <span>Create Skill Scaffold in Skill Vault</span>
               <button className="btn sm" onClick={() => setShowCreateModal(false)}>
                 Cancel
               </button>
@@ -320,7 +320,7 @@ export const VaultTab: React.FC<VaultTabProps> = ({
                   setShowCreateModal(false);
                 }}
               >
-                Create in Vault
+                Create in Skill Vault
               </button>
             </div>
           </div>

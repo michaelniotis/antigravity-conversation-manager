@@ -1,8 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Archive,
+  ArrowUpDown,
   CheckSquare,
   Eye,
+  FileDown,
+  FileText,
   FolderInput,
   FolderPlus,
   GitFork,
@@ -26,6 +29,7 @@ import type {
   MoveConversationMode,
   ProjectSummary,
   TranscriptPreviewResult,
+  TranscriptSearchMatch,
   UnregisteredProjectFolder,
 } from '../../shared/types';
 import { formatBytes, formatTimeAgo } from '../utils';
@@ -138,6 +142,9 @@ interface ProjectsTabProps {
   }) => Promise<void>;
   onAttachContextToChat?: (conv: ConversationEntry) => Promise<void>;
   onJumpToArtifacts: (conversationId: string, projectId: string) => void;
+  onSearchTranscripts?: (query: string, projectId?: string) => Promise<TranscriptSearchMatch[]>;
+  onExportConversationMarkdown?: (conversationId: string) => Promise<void>;
+  onOpenFile?: (filePath: string) => Promise<void>;
   garbageCount?: number;
   onOpenCleanGarbage?: () => void;
 }
@@ -201,14 +208,24 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
   onRequestLiveMoveViaChat,
   onAttachContextToChat,
   onJumpToArtifacts,
+  onSearchTranscripts,
+  onExportConversationMarkdown,
+  onOpenFile,
   garbageCount,
   onOpenCleanGarbage,
 }) => {
   const [selectedProjectId, setSelectedProjectId] = useState<string>(initialProjectId || 'ALL');
   const [sourceFilter, setSourceFilter] = useState<string>('ALL');
+  const [quickFilter, setQuickFilter] = useState<'ALL' | 'HEAVY' | 'ARTIFACTS' | 'TRANSCRIPT'>('ALL');
+  const [sortBy, setSortBy] = useState<
+    'updated_desc' | 'updated_asc' | 'size_desc' | 'steps_desc' | 'pinned_first' | 'title_asc'
+  >('updated_desc');
   const [showArchived, setShowArchived] = useState<boolean>(false);
   const [showGarbage, setShowGarbage] = useState<boolean>(false);
   const [query, setQuery] = useState<string>('');
+  const [transcriptMatches, setTranscriptMatches] = useState<TranscriptSearchMatch[] | null>(null);
+  const [searchingTranscripts, setSearchingTranscripts] = useState<boolean>(false);
+  const [transcriptRoleFilter, setTranscriptRoleFilter] = useState<string>('ALL');
 
   useEffect(() => {
     if (initialProjectId) {
@@ -356,18 +373,90 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
 
   const filteredConversations = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return conversations.filter((c) => {
+    const filtered = conversations.filter((c) => {
       if (selectedProjectId !== 'ALL' && c.projectId !== selectedProjectId) return false;
       if (sourceFilter !== 'ALL' && c.source !== sourceFilter) return false;
       if (!showArchived && c.archived) return false;
       if (!showGarbage && c.isGarbageStub) return false;
+      if (quickFilter === 'HEAVY' && c.totalBytes < 50 * 1024 * 1024) return false;
+      if (quickFilter === 'ARTIFACTS' && c.artifactCount === 0) return false;
+      if (quickFilter === 'TRANSCRIPT' && !c.hasTranscript) return false;
       if (q) {
-        const hay = `${c.title} ${c.id} ${c.projectName} ${c.workspacePath || ''} ${c.tags.join(' ')}`.toLowerCase();
+        const hay = `${c.title} ${c.id} ${c.projectName} ${c.workspacePath || ''} ${c.tags.join(' ')} ${c.parentTitle || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [conversations, selectedProjectId, sourceFilter, showArchived, showGarbage, query]);
+
+    const compareFn = (a: ConversationEntry, b: ConversationEntry): number => {
+      switch (sortBy) {
+        case 'updated_asc':
+          return (Date.parse(a.updatedAt || '') || 0) - (Date.parse(b.updatedAt || '') || 0);
+        case 'size_desc':
+          return b.totalBytes - a.totalBytes;
+        case 'steps_desc':
+          return b.stepCount - a.stepCount;
+        case 'pinned_first':
+          if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+          return (Date.parse(b.updatedAt || '') || 0) - (Date.parse(a.updatedAt || '') || 0);
+        case 'title_asc':
+          return a.title.localeCompare(b.title);
+        default:
+          return (Date.parse(b.updatedAt || '') || 0) - (Date.parse(a.updatedAt || '') || 0);
+      }
+    };
+
+    const sorted = [...filtered].sort(compareFn);
+    // Place child subagents inline immediately beneath their parent when both are visible
+    const visibleIdSet = new Set(sorted.map((c) => c.id));
+    const childrenByParent = new Map<string, ConversationEntry[]>();
+    const topLevel: ConversationEntry[] = [];
+    for (const c of sorted) {
+      if (c.parentConversationId && visibleIdSet.has(c.parentConversationId)) {
+        const list = childrenByParent.get(c.parentConversationId) ?? [];
+        list.push(c);
+        childrenByParent.set(c.parentConversationId, list);
+      } else {
+        topLevel.push(c);
+      }
+    }
+    const ordered: ConversationEntry[] = [];
+    for (const parent of topLevel) {
+      ordered.push(parent);
+      const children = childrenByParent.get(parent.id);
+      if (children) {
+        ordered.push(...children);
+      }
+    }
+    return ordered;
+  }, [conversations, selectedProjectId, sourceFilter, quickFilter, sortBy, showArchived, showGarbage, query]);
+
+  const selectSubagentsForParent = (parentId: string) => {
+    const childIds = conversations
+      .filter((c) => c.parentConversationId === parentId)
+      .map((c) => c.id);
+    if (childIds.length === 0) return;
+    setSelectedConvIds((prev) => {
+      const next = new Set(prev);
+      for (const cid of childIds) next.add(cid);
+      return next;
+    });
+  };
+
+  const runTranscriptSearch = async () => {
+    const trimmed = query.trim();
+    if (!onSearchTranscripts || !trimmed) {
+      setTranscriptMatches(null);
+      return;
+    }
+    setSearchingTranscripts(true);
+    try {
+      const res = await onSearchTranscripts(trimmed, selectedProjectId);
+      setTranscriptMatches(res);
+    } finally {
+      setSearchingTranscripts(false);
+    }
+  };
 
   const selectedUniqueConvs = useMemo(() => {
     const map = new Map<string, ConversationEntry>();
@@ -407,6 +496,8 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
 
   const openTranscript = async (conv: ConversationEntry, offset = 0, q = '') => {
     setTranscriptConv(conv);
+    setTranscriptQuery(q);
+    setTranscriptRoleFilter('ALL');
     setTranscriptLoading(true);
     try {
       const res = await onPreviewTranscript(conv.id, offset, q);
@@ -672,9 +763,28 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                 style={{ width: '100%' }}
                 placeholder="Search conversations, UUIDs, tags, workspace..."
                 value={query}
-                onChange={(e) => setQuery(e.target.value)}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  if (!e.target.value.trim()) setTranscriptMatches(null);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && query.trim() && onSearchTranscripts) {
+                    void runTranscriptSearch();
+                  }
+                }}
               />
             </div>
+            {onSearchTranscripts && (
+              <button
+                className="btn sm"
+                type="button"
+                disabled={searchingTranscripts || !query.trim()}
+                title="Full-text search inside transcript.jsonl and brain/*.md files"
+                onClick={() => void runTranscriptSearch()}
+              >
+                <FileText size={12} /> {searchingTranscripts ? 'Searching...' : 'Search Transcripts'}
+              </button>
+            )}
             <select
               className="select"
               value={sourceFilter}
@@ -685,6 +795,44 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
               <option value="antigravity-cli">CLI (antigravity-cli)</option>
               <option value="orphan">Orphan brain/</option>
             </select>
+            <select
+              className="select"
+              value={quickFilter}
+              onChange={(e) =>
+                setQuickFilter(e.target.value as 'ALL' | 'HEAVY' | 'ARTIFACTS' | 'TRANSCRIPT')
+              }
+            >
+              <option value="ALL">All Conversations</option>
+              <option value="HEAVY">Heavy (&ge; 50 MB)</option>
+              <option value="ARTIFACTS">Has Artifacts</option>
+              <option value="TRANSCRIPT">Has Transcript</option>
+            </select>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+              <ArrowUpDown size={13} />
+              <select
+                className="select"
+                value={sortBy}
+                aria-label="Sort conversations"
+                onChange={(e) =>
+                  setSortBy(
+                    e.target.value as
+                      | 'updated_desc'
+                      | 'updated_asc'
+                      | 'size_desc'
+                      | 'steps_desc'
+                      | 'pinned_first'
+                      | 'title_asc',
+                  )
+                }
+              >
+                <option value="updated_desc">Newest First</option>
+                <option value="updated_asc">Oldest First</option>
+                <option value="size_desc">Largest Size</option>
+                <option value="steps_desc">Most Steps</option>
+                <option value="pinned_first">Pinned First</option>
+                <option value="title_asc">Title A–Z</option>
+              </select>
+            </span>
             <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12 }}>
               <input
                 type="checkbox"
@@ -777,15 +925,79 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
           </div>
         </div>
 
+        {transcriptMatches !== null && (
+          <div className="card">
+            <div className="card-header">
+              <span>
+                Transcript &amp; Markdown Matches ({transcriptMatches.length})
+              </span>
+              <button className="btn sm" onClick={() => setTranscriptMatches(null)}>
+                Clear Matches
+              </button>
+            </div>
+            {transcriptMatches.length === 0 ? (
+              <div className="stat-label">No transcript or brain/*.md matches found for "{query.trim()}".</div>
+            ) : (
+              <div className="list-stack" style={{ maxHeight: 240, overflowY: 'auto' }}>
+                {transcriptMatches.map((m, idx) => (
+                  <div key={`${m.conversationId}:${m.stepIndex}:${idx}`} className="list-row">
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        <strong>{m.conversationTitle}</strong>
+                        <span className="badge info">{m.projectName}</span>
+                        <span className="badge">
+                          {m.stepIndex >= 0 ? `Step #${m.stepIndex} · ${m.source}` : m.source}
+                        </span>
+                      </div>
+                      <div className="stat-label truncate">{m.snippet}</div>
+                    </div>
+                    <div className="toolbar">
+                      {m.stepIndex >= 0 ? (
+                        <button
+                          className="btn sm primary"
+                          onClick={() => {
+                            const conv = conversations.find((c) => c.id === m.conversationId);
+                            if (conv) {
+                              void openTranscript(conv, Math.max(0, m.stepIndex - 2), '');
+                            }
+                          }}
+                        >
+                          <Eye size={12} /> Jump to Step
+                        </button>
+                      ) : (
+                        onOpenFile && (
+                          <button className="btn sm primary" onClick={() => void onOpenFile(m.filePath)}>
+                            <FileText size={12} /> Open File
+                          </button>
+                        )
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
         <div className="list-stack">
           {filteredConversations.map((c) => {
             const isHighlighted = initialConversationId === c.id;
             const isChecked = selectedConvIds.has(c.id);
+            const isInlineSubagent = Boolean(
+              c.parentConversationId &&
+                filteredConversations.some((p) => p.id === c.parentConversationId),
+            );
+            const sizeBreakdownTitle = `Brain: ${formatBytes(c.brainBytes)} · Recordings: ${formatBytes(c.recordingBytes)} · DB: ${formatBytes(c.dbBytes)}`;
             return (
               <div
                 key={`${c.source}:${c.id}`}
                 className={`card ${isHighlighted || isChecked ? 'selected' : ''}`}
-                style={isHighlighted || isChecked ? { borderColor: 'var(--ring)' } : undefined}
+                style={{
+                  ...(isHighlighted || isChecked ? { borderColor: 'var(--ring)' } : {}),
+                  ...(isInlineSubagent
+                    ? { marginLeft: 22, borderLeft: '3px solid var(--fg-info)' }
+                    : {}),
+                }}
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
                   <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, minWidth: 0, flex: 1 }}>
@@ -803,6 +1015,17 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                         <strong>{c.title}</strong>
                       <span className="badge info">{c.projectName}</span>
                       <span className="badge">{c.source}</span>
+                      {c.parentConversationId && (
+                        <button
+                          type="button"
+                          className="badge info"
+                          style={{ cursor: 'pointer', border: 'none' }}
+                          title={`Jump to parent conversation (${c.parentConversationId})`}
+                          onClick={() => setQuery(c.parentConversationId!)}
+                        >
+                          Subagent of {c.parentTitle || c.parentConversationId.slice(0, 8)}
+                        </button>
+                      )}
                       {c.pinned && <span className="badge success">Pinned</span>}
                       {c.archived && <span className="badge warning">Archived</span>}
                       {c.isGhost && (
@@ -825,8 +1048,15 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                     </div>
                   </div>
                   </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <span className="badge warning tabular">{formatBytes(c.totalBytes)}</span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    {c.totalBytes >= 10 * 1024 * 1024 && (
+                      <span className="stat-label mono" title={sizeBreakdownTitle}>
+                        B:{formatBytes(c.brainBytes)} · D:{formatBytes(c.dbBytes)}
+                      </span>
+                    )}
+                    <span className="badge warning tabular" title={sizeBreakdownTitle}>
+                      {formatBytes(c.totalBytes)}
+                    </span>
                   </div>
                 </div>
 
@@ -850,6 +1080,26 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                   >
                     Artifacts ({c.artifactCount})
                   </button>
+                  {onExportConversationMarkdown && (
+                    <button
+                      className="btn sm"
+                      disabled={busy}
+                      title="Export conversation metadata & transcript to <vaultRoot>/exports/*.md"
+                      onClick={() => void onExportConversationMarkdown(c.id)}
+                    >
+                      <FileDown size={12} /> Export .md
+                    </button>
+                  )}
+                  {(c.childCount ?? 0) > 0 && (
+                    <button
+                      className="btn sm"
+                      type="button"
+                      title="Add all child subagent conversations of this chat to bulk selection"
+                      onClick={() => selectSubagentsForParent(c.id)}
+                    >
+                      Select Subagents ({c.childCount})
+                    </button>
+                  )}
                   <button
                     className="btn sm"
                     disabled={busy}
@@ -1766,7 +2016,21 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                 placeholder="Filter transcript steps..."
                 value={transcriptQuery}
                 onChange={(e) => setTranscriptQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    void openTranscript(transcriptConv, 0, transcriptQuery);
+                  }
+                }}
               />
+              <select
+                className="select"
+                value={transcriptRoleFilter}
+                onChange={(e) => setTranscriptRoleFilter(e.target.value)}
+              >
+                <option value="ALL">All Roles</option>
+                <option value="USER">USER</option>
+                <option value="MODEL">MODEL</option>
+              </select>
               <button
                 className="btn sm primary"
                 disabled={transcriptLoading}
@@ -1774,6 +2038,21 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
               >
                 Search
               </button>
+              {transcript && transcript.totalLines > transcript.limit && (
+                <button
+                  className="btn sm"
+                  disabled={transcriptLoading}
+                  onClick={() =>
+                    openTranscript(
+                      transcriptConv,
+                      Math.max(0, transcript.totalLines - transcript.limit),
+                      transcriptQuery,
+                    )
+                  }
+                >
+                  Jump to Latest
+                </button>
+              )}
             </div>
             {transcriptLoading && <div className="stat-label">Loading transcript.jsonl...</div>}
             {transcript && !transcriptLoading && (
@@ -1784,7 +2063,13 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                   {transcript.totalLines} matching steps
                 </div>
                 <div className="list-stack">
-                  {transcript.steps.map((s) => (
+                  {transcript.steps
+                    .filter(
+                      (s) =>
+                        transcriptRoleFilter === 'ALL' ||
+                        s.source.toUpperCase() === transcriptRoleFilter,
+                    )
+                    .map((s) => (
                     <div key={`${s.stepIndex}-${s.createdAt}`} className="transcript-step">
                       <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6 }}>
                         <span className="badge info">

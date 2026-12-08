@@ -104,7 +104,7 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
 
   const server = new McpServer({
     name: 'conversation-manager',
-    version: '1.0.3',
+    version: '1.0.5',
   });
 
   async function buildOverview(
@@ -125,7 +125,7 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
       { key: 'conversations', label: 'Conversation DBs', dirPath: paths.conversationsDir },
       { key: 'cli', label: 'Antigravity CLI Data', dirPath: paths.cliDir },
       { key: 'plugins', label: 'User Plugins', dirPath: paths.pluginsDir },
-      { key: 'vault', label: 'HDD Vault Library', dirPath: config.vaultRoot },
+      { key: 'vault', label: 'Skill Vault Library', dirPath: config.vaultRoot },
     ];
 
     const customDirectoryStatuses: CustomDirectoryStatus[] = config.customDirectories.map((cd) => {
@@ -229,17 +229,19 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
       state.getConfig().projectsRoot,
     );
 
+    const artifactsSorted = [...artifacts].sort((a, b) => b.bytes - a.bytes);
+
     return {
       initialTab: params?.tab ?? 'dashboard',
       selectedProjectId: params?.projectId,
       selectedConversationId: params?.conversationId,
       overview,
       projects,
-      conversations: conversations.slice(0, 250),
+      conversations,
       vaultOverview,
-      artifacts: artifacts.slice(0, 250),
-      archiveManifest: archiveManifest.slice(0, 250),
-      backups: backups.slice(0, 250),
+      artifacts: artifactsSorted.slice(0, 250),
+      archiveManifest,
+      backups,
       unregisteredFolders,
     };
   }
@@ -283,7 +285,7 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
     {
       title: 'Conversation Manager',
       description:
-        'Open the Conversation Manager Dashboard (projects/conversations, HDD vault skill junctions, and brain artifact organizer).',
+        'Open the Conversation Manager Dashboard (projects/conversations, Skill Vault junctions, and brain artifact organizer).',
       inputSchema: {
         tab: z.enum(['dashboard', 'projects', 'vault', 'artifacts', 'config']).optional(),
         projectId: z.string().optional(),
@@ -391,9 +393,9 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
     server,
     'link_vault_skill',
     {
-      title: 'Link Skill from HDD Vault',
+      title: 'Link Skill from Skill Vault',
       description:
-        'Create a validated NTFS Junction/symlink from the HDD Vault skills library into ~/.gemini/config/skills/ (global) or <workspace>/.agents/skills/ (workspace).',
+        'Create a validated NTFS Junction/symlink from the Skill Vault library into ~/.gemini/config/skills/ (global) or <workspace>/.agents/skills/ (workspace).',
       inputSchema: {
         skillName: z.string(),
         scope: z.enum(['global', 'workspace']).default('global'),
@@ -427,7 +429,7 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
     server,
     'archive_artifacts',
     {
-      title: 'Archive Conversation Artifacts to HDD Vault',
+      title: 'Archive Conversation Artifacts to Skill Vault',
       description:
         'Archive plans, scripts, screenshots, or browser recordings for a conversation into <vaultRoot>/artifacts/<project>/<date>/<conversationId>/.',
       inputSchema: {
@@ -1302,8 +1304,8 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
     server,
     'app_manage_vault_skills',
     {
-      title: 'Manage Vault Skills & NTFS Junctions',
-      description: 'App-only tool to inspect, link, unlink, adopt local skills, or scaffold new skills in the HDD Vault.',
+      title: 'Manage Skill Vault & NTFS Junctions',
+      description: 'App-only tool to inspect, link, unlink, adopt local skills, or scaffold new skills in the Skill Vault.',
       inputSchema: {
         action: z.enum(['list', 'link', 'unlink', 'adopt', 'create']),
         skillName: z.string().optional(),
@@ -1390,21 +1392,72 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
         actionResult = artifactService.restoreArchivedArtifact(args.recordId);
       }
 
-      const artifacts = artifactService.scanArtifacts(conversations, {
-        conversationId: args.conversationId,
-        projectId: args.projectId,
-        category: args.category,
-        includeSystem: args.includeSystem,
-      });
+      const artifacts = artifactService
+        .scanArtifacts(conversations, {
+          conversationId: args.conversationId,
+          projectId: args.projectId,
+          category: args.category,
+          includeSystem: args.includeSystem,
+        })
+        .sort((a, b) => b.bytes - a.bytes);
       const archiveManifest = artifactService.getManifestWithStatus();
+      const maxArtifacts = args.conversationId || args.projectId ? 1000 : 350;
 
       return {
         content: [{ type: 'text', text: `Artifact action ${args.action} complete` }],
         structuredContent: {
           actionResult,
-          artifacts: artifacts.slice(0, 350),
-          archiveManifest: archiveManifest.slice(0, 350),
+          artifacts: artifacts.slice(0, maxArtifacts),
+          archiveManifest,
         },
+      };
+    },
+  );
+
+  registerAppTool(
+    server,
+    'app_search_transcripts',
+    {
+      title: 'Search Inside Conversation Transcripts & Plans',
+      description:
+        'App-only full-text search across conversation transcript.jsonl logs and brain/*.md artifacts.',
+      inputSchema: {
+        query: z.string(),
+        projectId: z.string().optional(),
+        limit: z.number().int().min(1).max(100).optional(),
+      },
+      _meta: {
+        ui: { visibility: ['app'] },
+      },
+    },
+    async (args) => {
+      const matches = await projectsService.searchTranscripts(args);
+      return {
+        content: [{ type: 'text', text: `Found ${matches.length} transcript match(es)` }],
+        structuredContent: { matches },
+      };
+    },
+  );
+
+  registerAppTool(
+    server,
+    'app_export_conversation_markdown',
+    {
+      title: 'Export Conversation to Markdown',
+      description:
+        'App-only tool to export a conversation metadata summary, brain artifact list, and transcript steps into <vaultRoot>/exports/*.md.',
+      inputSchema: {
+        conversationId: z.string(),
+      },
+      _meta: {
+        ui: { visibility: ['app'] },
+      },
+    },
+    async (args) => {
+      const exported = await projectsService.exportConversationMarkdown(args.conversationId);
+      return {
+        content: [{ type: 'text', text: `Exported conversation to ${exported.outputPath}` }],
+        structuredContent: { exported },
       };
     },
   );

@@ -1564,3 +1564,61 @@ describe('Amiga MOD & XM multi-track playlist', () => {
     expect(xm.patterns.length).toBeGreaterThan(0);
   });
 });
+
+describe('Subagent parent tracking, transcript search, and Markdown export', () => {
+  it('links parent/child subagents, searches transcripts/plans, and exports Markdown into vault/exports', async () => {
+    const env = createFixtureEnv();
+    const svc = new ProjectsConversationsService(env.paths, env.state);
+
+    // Insert a child subagent referencing env.convId
+    const childId = '22222222-3333-4444-5555-666666666666';
+    const childBrain = path.join(env.paths.brainDir, childId);
+    fs.mkdirSync(childBrain, { recursive: true });
+    fs.writeFileSync(path.join(childBrain, 'notes.md'), 'Subagent notes about CAN bus framing\n', 'utf8');
+    const db = new DatabaseSync(env.paths.summariesDb);
+    db.prepare(
+      `INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      childId,
+      childId,
+      'Child work',
+      1,
+      '2026-12-01T10:05:00Z',
+      '[]',
+      'RUN_STATE_IDLE',
+      'CONVERSATION_SOURCE_INTERACTIVE',
+      env.projId,
+      env.convId,
+      '',
+    );
+    db.close();
+
+    const listed = await svc.listProjectsAndConversations({ includeArchived: true });
+    const parent = listed.conversations.find((c) => c.id === env.convId);
+    const child = listed.conversations.find((c) => c.id === childId);
+    expect(parent?.childCount).toBe(1);
+    expect(child?.parentConversationId).toBe(env.convId);
+    expect(child?.parentTitle).toBe('Sample Test Conversation');
+
+    // Full-text search across transcript.jsonl & brain/*.md
+    const mdMatches = await svc.searchTranscripts({ query: 'CAN bus framing', projectId: env.projId });
+    expect(mdMatches.length).toBe(1);
+    expect(mdMatches[0].conversationId).toBe(childId);
+    expect(mdMatches[0].stepIndex).toBe(-1);
+
+    const noMatchesInOtherProj = await svc.searchTranscripts({
+      query: 'CAN bus framing',
+      projectId: 'outside-of-project',
+    });
+    expect(noMatchesInOtherProj).toHaveLength(0);
+
+    // Markdown export to <vaultRoot>/exports/*.md
+    const exported = await svc.exportConversationMarkdown(env.convId);
+    expect(fs.existsSync(exported.outputPath)).toBe(true);
+    expect(exported.outputPath.startsWith(path.join(env.vaultRoot, 'exports'))).toBe(true);
+    expect(exported.markdown).toContain('# Sample Test Conversation');
+    expect(exported.markdown).toContain('## Brain Artifacts');
+    expect(exported.markdown).toContain('## Transcript');
+    expect(exported.stepCount).toBeGreaterThan(0);
+  });
+});

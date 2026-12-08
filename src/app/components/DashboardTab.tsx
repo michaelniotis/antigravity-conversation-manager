@@ -50,7 +50,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
           }}
         >
           <div style={{ fontWeight: 700, fontSize: 13, color: '#d9ebff' }}>
-            Conversation Manager 1.0.3
+            Conversation Manager 1.0.5
           </div>
           <div style={{ fontSize: 11, color: '#8db6f8' }}>
             Commodore Amiga Edition &bull; Antigravity Vault, SQLite &amp; Proto Organizer
@@ -117,7 +117,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
 
         <div className="card">
           <div className="card-header">
-            <span>HDD Vault Skills</span>
+            <span>Skill Vault Skills</span>
             <Link2 size={15} />
           </div>
           <div className="stat-value tabular">{overview.vaultSkillsCount}</div>
@@ -134,7 +134,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
           </div>
           <div className="stat-value tabular">{overview.archivedManifestCount}</div>
           <div className="stat-label">
-            {formatBytes(overview.archivedManifestBytes)} archived to Vault
+            {formatBytes(overview.archivedManifestBytes)} archived to Skill Vault
           </div>
         </div>
 

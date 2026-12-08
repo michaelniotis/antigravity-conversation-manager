@@ -10,15 +10,19 @@ import {
 import { useApp, useDocumentTheme, useHostStyles } from '@modelcontextprotocol/ext-apps/react';
 import type {
   ArchiveMode,
+  ArchivedManifestRecord,
+  ArtifactItem,
   BackupRecord,
   CleanGarbageResult,
   ConversationEntry,
   CustomDirectoryEntry,
   DeleteEmptyProjectsResult,
+  ExportConversationResult,
   OpenManagerPayload,
   ProjectSummary,
   TabId,
   TranscriptPreviewResult,
+  TranscriptSearchMatch,
   VaultSkillsOverview,
 } from '../shared/types';
 import { extractStructured, GITHUB_URL, openExternalUrl, openFileInAuxPane } from './utils';
@@ -280,7 +284,7 @@ export const App: React.FC = () => {
   }, []);
 
   const { app, isConnected, error } = useApp({
-    appInfo: { name: 'Conversation Manager', version: '1.0.3' },
+    appInfo: { name: 'Conversation Manager', version: '1.0.5' },
     capabilities: {},
     onAppCreated: (createdApp) => {
       createdApp.ontoolinput = (input) => {
@@ -355,6 +359,38 @@ export const App: React.FC = () => {
       }
     },
     [activeTab, callAppTool, payload?.vaultOverview.selectedWorkspace],
+  );
+
+  const loadScopedArtifacts = useCallback(
+    async (opts: { projectId?: string; conversationId?: string }) => {
+      setBusy(true);
+      try {
+        const res = await callAppTool<{
+          artifacts?: ArtifactItem[];
+          archiveManifest?: ArchivedManifestRecord[];
+        }>('app_scan_artifacts', {
+          action: 'scan',
+          projectId: opts.projectId && opts.projectId !== 'ALL' ? opts.projectId : undefined,
+          conversationId: opts.conversationId?.trim() || undefined,
+        });
+        if (res?.artifacts || res?.archiveManifest) {
+          setPayload((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  artifacts: res.artifacts ?? prev.artifacts,
+                  archiveManifest: res.archiveManifest ?? prev.archiveManifest,
+                }
+              : prev,
+          );
+        }
+      } catch (err) {
+        setToast({ kind: 'danger', text: (err as Error).message });
+      } finally {
+        setBusy(false);
+      }
+    },
+    [callAppTool],
   );
 
   const handleNavigate = useCallback(
@@ -1037,9 +1073,54 @@ export const App: React.FC = () => {
                   }
                 : undefined
             }
-            onJumpToArtifacts={(conversationId, projectId) =>
-              handleNavigate('artifacts', { conversationId, projectId })
-            }
+            onJumpToArtifacts={(conversationId, projectId) => {
+              handleNavigate('artifacts', { conversationId, projectId });
+              void loadScopedArtifacts({ conversationId, projectId });
+            }}
+            onSearchTranscripts={async (query, projectId) => {
+              const res = await callAppTool<{ matches?: TranscriptSearchMatch[] }>(
+                'app_search_transcripts',
+                {
+                  query,
+                  projectId: projectId && projectId !== 'ALL' ? projectId : undefined,
+                  limit: 50,
+                },
+              );
+              return res?.matches ?? [];
+            }}
+            onExportConversationMarkdown={async (conversationId) => {
+              setBusy(true);
+              try {
+                const res = await callAppTool<{ exported?: ExportConversationResult }>(
+                  'app_export_conversation_markdown',
+                  { conversationId },
+                );
+                const exp = res?.exported;
+                if (!exp) throw new Error('Empty export result.');
+                try {
+                  if (navigator.clipboard?.writeText) {
+                    await navigator.clipboard.writeText(exp.markdown);
+                  }
+                } catch {
+                  // clipboard optional in webview sandbox
+                }
+                const opened = await openFileInAuxPane(app, exp.outputPath);
+                setToast({
+                  kind: 'success',
+                  text: `Exported ${exp.stepCount} transcript step(s) to ${exp.outputPath}${opened.ok ? ' (opened in editor)' : ''}.`,
+                });
+              } catch (err) {
+                setToast({ kind: 'danger', text: (err as Error).message });
+              } finally {
+                setBusy(false);
+              }
+            }}
+            onOpenFile={async (filePath) => {
+              const res = await openFileInAuxPane(app, filePath);
+              if (!res.ok) {
+                setToast({ kind: 'info', text: `${res.message} Path: ${filePath}` });
+              }
+            }}
           />
         )}
 
@@ -1183,6 +1264,7 @@ export const App: React.FC = () => {
                 setToast({ kind: 'info', text: `${res.message} Path: ${filePath}` });
               }
             }}
+            onScanScoped={loadScopedArtifacts}
           />
         )}
         {activeTab === 'config' && (
@@ -1195,6 +1277,9 @@ export const App: React.FC = () => {
             musicState={musicState}
             musicVolume={musicVolume}
             repeatMode={repeatMode}
+            trackName={activeTrack.shortName}
+            trackIndex={trackIndex}
+            trackCount={AMIGA_TRACKS.length}
             musicOrder={musicPos.order}
             musicTotalOrders={musicPos.totalOrders}
             onChangeViewMode={updateViewMode}
@@ -1202,6 +1287,7 @@ export const App: React.FC = () => {
             onToggleMusic={() => void toggleMusic()}
             onSeekOrder={seekOrder}
             onCycleRepeat={cycleRepeat}
+            onCycleTrack={() => void cycleTrack()}
             onChangeMusicVolume={handleVolumeChange}
             onOpenLink={(url) => void openExternalUrl(app, url)}
             onSaveConfig={async (patch) => {
@@ -1419,7 +1505,7 @@ export const App: React.FC = () => {
             className={`nav-tab ${activeTab === 'vault' ? 'active' : ''}`}
             onClick={() => setActiveTab('vault')}
           >
-            <HardDrive size={14} /> HDD Vault
+            <HardDrive size={14} /> Skill Vault
           </button>
           <button
             className={`nav-tab ${activeTab === 'artifacts' ? 'active' : ''}`}

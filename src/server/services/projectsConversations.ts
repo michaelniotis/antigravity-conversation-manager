@@ -7,10 +7,12 @@ import type {
   CleanGarbageResult,
   ConversationEntry,
   DeleteEmptyProjectsResult,
+  ExportConversationResult,
   GarbageReport,
   MoveConversationMode,
   ProjectSummary,
   TranscriptPreviewResult,
+  TranscriptSearchMatch,
   TranscriptStep,
   UnregisteredProjectFolder,
 } from '../../shared/types.js';
@@ -18,9 +20,11 @@ import {
   createSqliteBackup,
   folderUriToPath,
   type GeminiPaths,
+  getDefaultVaultRoot,
   isPathInside,
   pathToFolderUri,
   safeDirSize,
+  slugifyProjectName,
 } from '../paths.js';
 import {
   countProtoCacheHits,
@@ -426,6 +430,8 @@ export class ProjectsConversationsService {
         artifactCount: brainExists ? this.countVisibleArtifacts(candidateBrain) : 0,
         isGhost,
         isGarbageStub,
+        parentConversationId:
+          live?.metadata?.parentConversationId || row.parent_conversation_id?.trim() || null,
       };
       byId.set(`${origin}:${id}`, entry);
     };
@@ -470,6 +476,7 @@ export class ProjectsConversationsService {
         totalBytes: brainInfo.bytes + recInfo.bytes,
         hasTranscript: fs.existsSync(path.join(candidateBrain, '.system_generated', 'logs', 'transcript.jsonl')),
         artifactCount: brainExists ? this.countVisibleArtifacts(candidateBrain) : 0,
+        parentConversationId: live.metadata?.parentConversationId || null,
       });
     }
 
@@ -523,8 +530,30 @@ export class ProjectsConversationsService {
     scanOrphanBrain(this.paths.brainDir, 'antigravity');
     scanOrphanBrain(this.paths.cliBrainDir, 'antigravity-cli');
 
-    // Aggregate project totals before filtering
+    // Aggregate project totals & parent/subagent hierarchy before filtering
     const allConversations = Array.from(byId.values());
+    const titleById = new Map<string, string>();
+    const childCountById = new Map<string, number>();
+    for (const conv of allConversations) {
+      if (!titleById.has(conv.id)) {
+        titleById.set(conv.id, conv.title);
+      }
+      if (conv.parentConversationId) {
+        childCountById.set(
+          conv.parentConversationId,
+          (childCountById.get(conv.parentConversationId) ?? 0) + 1,
+        );
+      }
+    }
+    for (const conv of allConversations) {
+      if (conv.parentConversationId) {
+        conv.parentTitle = titleById.get(conv.parentConversationId) ?? null;
+      }
+      const children = childCountById.get(conv.id) ?? 0;
+      if (children > 0) {
+        conv.childCount = children;
+      }
+    }
     for (const conv of allConversations) {
       let proj = projectMap.get(conv.projectId);
       if (!proj) {
@@ -654,6 +683,196 @@ export class ProjectsConversationsService {
       offset: safeOffset,
       limit: safeLimit,
       steps: parsedSteps.slice(safeOffset, safeOffset + safeLimit),
+    };
+  }
+
+  async searchTranscripts(params: {
+    query: string;
+    projectId?: string;
+    limit?: number;
+  }): Promise<TranscriptSearchMatch[]> {
+    const rawQuery = params.query.trim();
+    if (!rawQuery) return [];
+    const qLower = rawQuery.toLowerCase();
+    const maxMatches = Math.min(Math.max(1, params.limit ?? 50), 100);
+
+    const { conversations } = await this.listProjectsAndConversations({
+      projectId: params.projectId && params.projectId !== 'ALL' ? params.projectId : undefined,
+      includeArchived: true,
+    });
+
+    const matches: TranscriptSearchMatch[] = [];
+    const makeSnippet = (text: string): string => {
+      const idx = text.toLowerCase().indexOf(qLower);
+      if (idx < 0) return text.slice(0, 180).replace(/\s+/g, ' ');
+      const start = Math.max(0, idx - 60);
+      const end = Math.min(text.length, idx + rawQuery.length + 100);
+      const prefix = start > 0 ? '...' : '';
+      const suffix = end < text.length ? '...' : '';
+      return `${prefix}${text.slice(start, end).replace(/\s+/g, ' ')}${suffix}`;
+    };
+
+    for (const conv of conversations) {
+      if (matches.length >= maxMatches) break;
+
+      const transcriptPath = this.findTranscriptPath(conv.id);
+      if (transcriptPath && fs.existsSync(transcriptPath)) {
+        try {
+          const lines = fs.readFileSync(transcriptPath, 'utf8').split(/\r?\n/);
+          for (let i = 0; i < lines.length && matches.length < maxMatches; i += 1) {
+            const line = lines[i];
+            if (!line || !line.toLowerCase().includes(qLower)) continue;
+            try {
+              const obj = JSON.parse(line) as {
+                step_index?: number;
+                source?: string;
+                content?: string;
+                tool_calls?: Array<{ name?: string; args?: Record<string, unknown> }>;
+              };
+              const content = typeof obj.content === 'string' ? obj.content : '';
+              const toolText = (obj.tool_calls ?? [])
+                .map((t) => `${t.name || ''}(${JSON.stringify(t.args ?? {})})`)
+                .join(' ');
+              const combined = `${content} ${toolText}`.trim();
+              if (!combined.toLowerCase().includes(qLower)) continue;
+              matches.push({
+                conversationId: conv.id,
+                conversationTitle: conv.title,
+                projectId: conv.projectId,
+                projectName: conv.projectName,
+                stepIndex: typeof obj.step_index === 'number' ? obj.step_index : i,
+                source: obj.source || 'MODEL',
+                snippet: makeSnippet(combined),
+                filePath: transcriptPath,
+              });
+            } catch {
+              // ignore malformed line
+            }
+          }
+        } catch {
+          // ignore unreadable transcript
+        }
+      }
+
+      if (matches.length >= maxMatches) break;
+      if (conv.brainPath && fs.existsSync(conv.brainPath)) {
+        try {
+          for (const entry of fs.readdirSync(conv.brainPath, { withFileTypes: true })) {
+            if (matches.length >= maxMatches) break;
+            if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.md')) continue;
+            const mdPath = path.join(conv.brainPath, entry.name);
+            const mdText = fs.readFileSync(mdPath, 'utf8');
+            if (!mdText.toLowerCase().includes(qLower)) continue;
+            matches.push({
+              conversationId: conv.id,
+              conversationTitle: conv.title,
+              projectId: conv.projectId,
+              projectName: conv.projectName,
+              stepIndex: -1,
+              source: entry.name,
+              snippet: makeSnippet(mdText),
+              filePath: mdPath,
+            });
+          }
+        } catch {
+          // ignore unreadable brain dir
+        }
+      }
+    }
+
+    return matches;
+  }
+
+  async exportConversationMarkdown(conversationId: string): Promise<ExportConversationResult> {
+    const { conversations } = await this.listProjectsAndConversations({ includeArchived: true });
+    const conv = conversations.find((c) => c.id === conversationId);
+    if (!conv) {
+      throw new Error(`Conversation not found: ${conversationId}`);
+    }
+
+    const lines: string[] = [
+      `# ${conv.title}`,
+      '',
+      `- **Conversation ID**: \`${conv.id}\``,
+      `- **Project**: ${conv.projectName} (\`${conv.projectId}\`)`,
+      `- **Workspace**: ${conv.workspacePath ? `\`${conv.workspacePath}\`` : 'Virtual / None'}`,
+      `- **Source**: \`${conv.source}\``,
+      `- **Updated**: ${conv.updatedAt || 'Unknown'}`,
+      `- **Sizes**: Brain ${conv.brainBytes} B · Recordings ${conv.recordingBytes} B · DB ${conv.dbBytes} B (Total ${conv.totalBytes} B)`,
+      conv.tags.length > 0 ? `- **Tags**: ${conv.tags.map((t) => `#${t}`).join(' ')}` : '',
+      conv.parentConversationId
+        ? `- **Parent Conversation**: ${conv.parentTitle || conv.parentConversationId} (\`${conv.parentConversationId}\`)`
+        : '',
+      '',
+    ].filter((l) => l !== '');
+
+    if (conv.brainPath && fs.existsSync(conv.brainPath)) {
+      const mdFiles = fs
+        .readdirSync(conv.brainPath, { withFileTypes: true })
+        .filter((e) => e.isFile() && e.name.toLowerCase().endsWith('.md'))
+        .map((e) => path.join(conv.brainPath!, e.name));
+      if (mdFiles.length > 0) {
+        lines.push('## Brain Artifacts', '');
+        for (const f of mdFiles) {
+          lines.push(`- \`${path.basename(f)}\` (${f})`);
+        }
+        lines.push('');
+      }
+    }
+
+    const transcriptPath = this.findTranscriptPath(conv.id);
+    let stepCount = 0;
+    if (transcriptPath && fs.existsSync(transcriptPath)) {
+      lines.push('## Transcript', '');
+      const rawLines = fs
+        .readFileSync(transcriptPath, 'utf8')
+        .split(/\r?\n/)
+        .filter((l) => l.trim().length > 0);
+      for (let i = 0; i < rawLines.length; i += 1) {
+        try {
+          const obj = JSON.parse(rawLines[i]) as {
+            step_index?: number;
+            source?: string;
+            type?: string;
+            created_at?: string;
+            content?: string;
+            tool_calls?: Array<{ name?: string; args?: Record<string, unknown> }>;
+          };
+          stepCount += 1;
+          const idx = typeof obj.step_index === 'number' ? obj.step_index : i;
+          lines.push(`### Step #${idx} — ${obj.source || 'UNKNOWN'} (${obj.type || 'GENERIC'})${obj.created_at ? ` · ${obj.created_at}` : ''}`);
+          lines.push('');
+          if (typeof obj.content === 'string' && obj.content.trim()) {
+            lines.push(obj.content.trimEnd(), '');
+          }
+          if (obj.tool_calls && obj.tool_calls.length > 0) {
+            lines.push(
+              `**Tool calls**: ${obj.tool_calls.map((t) => `\`${t.name || 'unknown'}\``).join(', ')}`,
+              '',
+            );
+          }
+        } catch {
+          // skip malformed line
+        }
+      }
+    }
+
+    const markdown = lines.join('\n');
+    const vaultRoot = this.state?.getConfig().vaultRoot || getDefaultVaultRoot();
+    const exportsDir = path.join(vaultRoot, 'exports');
+    fs.mkdirSync(exportsDir, { recursive: true });
+    const slug = slugifyProjectName(conv.title).slice(0, 48) || 'conversation';
+    const outputPath = path.join(exportsDir, `${slug}_${conv.id.slice(0, 8)}.md`);
+    const tmpPath = `${outputPath}.${process.pid}.tmp`;
+    fs.writeFileSync(tmpPath, markdown, 'utf8');
+    fs.renameSync(tmpPath, outputPath);
+
+    return {
+      conversationId: conv.id,
+      outputPath,
+      bytes: Buffer.byteLength(markdown, 'utf8'),
+      stepCount,
+      markdown,
     };
   }
 

@@ -125,6 +125,28 @@ export interface ConversationEntry {
   artifactCount: number;
   isGhost?: boolean;
   isGarbageStub?: boolean;
+  parentConversationId?: string | null;
+  parentTitle?: string | null;
+  childCount?: number;
+}
+
+export interface TranscriptSearchMatch {
+  conversationId: string;
+  conversationTitle: string;
+  projectId: string;
+  projectName: string;
+  stepIndex: number;
+  source: string;
+  snippet: string;
+  filePath: string;
+}
+
+export interface ExportConversationResult {
+  conversationId: string;
+  outputPath: string;
+  bytes: number;
+  stepCount: number;
+  markdown: string;
 }
 
 export interface GarbageReport {

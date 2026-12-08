@@ -1,8 +1,9 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Archive,
   CheckSquare,
   FileText,
+  RefreshCw,
   RotateCcw,
   Search,
   Square,
@@ -31,6 +32,7 @@ interface ArtifactsTabProps {
   ) => Promise<void>;
   onRestoreRecord: (recordId: string) => Promise<void>;
   onOpenFile: (filePath: string) => Promise<void>;
+  onScanScoped?: (opts: { projectId?: string; conversationId?: string }) => Promise<void>;
 }
 
 export const ArtifactsTab: React.FC<ArtifactsTabProps> = ({
@@ -44,6 +46,7 @@ export const ArtifactsTab: React.FC<ArtifactsTabProps> = ({
   onArchiveSelected,
   onRestoreRecord,
   onOpenFile,
+  onScanScoped,
 }) => {
   const [subTab, setSubTab] = useState<'active' | 'manifest'>('active');
   const [projectFilter, setProjectFilter] = useState<string>(initialProjectId || 'ALL');
@@ -53,6 +56,11 @@ export const ArtifactsTab: React.FC<ArtifactsTabProps> = ({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [mode, setMode] = useState<ArchiveMode>(defaultMode);
   const [allowActive, setAllowActive] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (initialProjectId !== undefined) setProjectFilter(initialProjectId || 'ALL');
+    if (initialConversationId !== undefined) setConvFilter(initialConversationId || '');
+  }, [initialProjectId, initialConversationId]);
 
   const filteredArtifacts = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -113,7 +121,7 @@ export const ArtifactsTab: React.FC<ArtifactsTabProps> = ({
               className={`nav-tab ${subTab === 'manifest' ? 'active' : ''}`}
               onClick={() => setSubTab('manifest')}
             >
-              Vault Archive Manifest ({manifest.length})
+              Skill Vault Manifest ({manifest.length})
             </button>
           </div>
           {subTab === 'active' && (
@@ -157,7 +165,16 @@ export const ArtifactsTab: React.FC<ArtifactsTabProps> = ({
               <select
                 className="select"
                 value={projectFilter}
-                onChange={(e) => setProjectFilter(e.target.value)}
+                onChange={(e) => {
+                  const nextProj = e.target.value;
+                  setProjectFilter(nextProj);
+                  if (onScanScoped) {
+                    void onScanScoped({
+                      projectId: nextProj !== 'ALL' ? nextProj : undefined,
+                      conversationId: convFilter.trim() || undefined,
+                    });
+                  }
+                }}
               >
                 <option value="ALL">All Projects</option>
                 {projects.map((p) => (
@@ -185,6 +202,22 @@ export const ArtifactsTab: React.FC<ArtifactsTabProps> = ({
                 value={convFilter}
                 onChange={(e) => setConvFilter(e.target.value)}
               />
+              {onScanScoped && (
+                <button
+                  className="btn sm"
+                  type="button"
+                  disabled={busy}
+                  title="Rescan all artifacts matching the selected project/conversation scope (no 250-item overview limit)"
+                  onClick={() =>
+                    void onScanScoped({
+                      projectId: projectFilter !== 'ALL' ? projectFilter : undefined,
+                      conversationId: convFilter.trim() || undefined,
+                    })
+                  }
+                >
+                  <RefreshCw size={12} /> Load Full Scope
+                </button>
+              )}
             </div>
             <div className="toolbar" style={{ justifyContent: 'space-between' }}>
               <div className="toolbar">
@@ -275,7 +308,7 @@ export const ArtifactsTab: React.FC<ArtifactsTabProps> = ({
                   <span className="badge">{rec.mode}</span>
                   {rec.restoredAt && <span className="badge success">Restored</span>}
                 </div>
-                <div className="stat-label mono truncate">Vault: {rec.vaultPath}</div>
+                <div className="stat-label mono truncate">Skill Vault: {rec.vaultPath}</div>
                 <div className="stat-label mono truncate">
                   Original: {rec.originalPath} &middot; SHA-256: {rec.sha256.slice(0, 12)}...
                 </div>

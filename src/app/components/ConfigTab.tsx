@@ -28,6 +28,9 @@ interface ConfigTabProps {
   musicState?: 'playing' | 'blocked' | 'paused';
   musicVolume?: number;
   repeatMode?: XmRepeatMode;
+  trackName?: string;
+  trackIndex?: number;
+  trackCount?: number;
   musicOrder?: number;
   musicTotalOrders?: number;
   onChangeViewMode?: (mode: 'amiga' | 'original') => void;
@@ -35,6 +38,7 @@ interface ConfigTabProps {
   onToggleMusic?: () => void;
   onSeekOrder?: (delta: number) => void;
   onCycleRepeat?: () => void;
+  onCycleTrack?: () => void;
   onChangeMusicVolume?: (vol: number) => void;
   onOpenLink?: (url: string) => void;
   onSaveConfig: (patch: {
@@ -69,6 +73,9 @@ export const ConfigTab: React.FC<ConfigTabProps> = ({
   musicState = 'paused',
   musicVolume = 0.65,
   repeatMode = 'song',
+  trackName = 'DROP_PANIC.MOD',
+  trackIndex = 0,
+  trackCount = 2,
   musicOrder = 0,
   musicTotalOrders = 64,
   onChangeViewMode,
@@ -76,6 +83,7 @@ export const ConfigTab: React.FC<ConfigTabProps> = ({
   onToggleMusic,
   onSeekOrder,
   onCycleRepeat,
+  onCycleTrack,
   onChangeMusicVolume,
   onOpenLink,
   onSaveConfig,
@@ -190,8 +198,13 @@ export const ConfigTab: React.FC<ConfigTabProps> = ({
             )}
             {onToggleMusic && (
               <button className={`btn sm ${musicState === 'playing' ? 'primary' : ''}`} onClick={onToggleMusic}>
-                XM Music ({String(musicOrder + 1).padStart(2, '0')}/{String(musicTotalOrders).padStart(2, '0')}):{' '}
+                {trackName} ({String(musicOrder + 1).padStart(2, '0')}/{String(musicTotalOrders).padStart(2, '0')}):{' '}
                 {musicState === 'playing' ? 'ON' : musicState === 'blocked' ? 'PLAY' : 'OFF'}
+              </button>
+            )}
+            {onCycleTrack && trackCount > 1 && (
+              <button className="btn sm" onClick={onCycleTrack} title="Switch tracker module">
+                Tape {trackIndex + 1}/{trackCount} &raquo;
               </button>
             )}
             {onSeekOrder && (
@@ -262,7 +275,7 @@ export const ConfigTab: React.FC<ConfigTabProps> = ({
         <div className="list-stack" style={{ gap: 10 }}>
           <div>
             <label className="stat-label">
-              HDD Vault Root (skills, scripts &amp; archived artifacts)
+              Skill Vault Root (skills, scripts &amp; archived artifacts)
             </label>
             <div className="toolbar">
               <input
@@ -521,7 +534,7 @@ export const ConfigTab: React.FC<ConfigTabProps> = ({
             ))}
             {cfg.workspaceBookmarks.length === 0 && (
               <div className="stat-label">
-                Bookmarked paths appear in HDD Vault &rarr; Workspace Skills dropdowns alongside discovered projects.
+                Bookmarked paths appear in Skill Vault &rarr; Workspace Skills dropdowns alongside discovered projects.
               </div>
             )}
           </div>
