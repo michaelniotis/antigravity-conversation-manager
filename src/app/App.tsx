@@ -296,7 +296,7 @@ export const App: React.FC = () => {
   }, []);
 
   const { app, isConnected, error } = useApp({
-    appInfo: { name: 'Conversation Manager', version: '1.0.6' },
+    appInfo: { name: 'Conversation Manager', version: '1.0.7' },
     capabilities: {},
     onAppCreated: (createdApp) => {
       createdApp.ontoolinput = (input) => {

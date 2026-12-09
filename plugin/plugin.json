@@ -1,7 +1,7 @@
 {
   "name": "conversation-manager",
   "displayName": "Conversation Manager",
-  "version": "1.0.0",
+  "version": "1.0.7",
   "description": "Manage Antigravity conversations, projects, transcripts, HDD skill vault NTFS junctions, and archived brain artifacts.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
