@@ -31,6 +31,7 @@ import { VaultSymlinksService } from './services/vaultSymlinks.js';
 import { ArtifactOrganizerService } from './services/artifactOrganizer.js';
 import { ProjectMigratorService } from './services/projectMigrator.js';
 import { BackupManagerService } from './services/backupManager.js';
+import { FolderTreeService } from './services/folderTree.js';
 
 export const APP_URI = 'ui://conversation-manager/app.html';
 
@@ -101,10 +102,11 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
   const artifactService = new ArtifactOrganizerService(paths, state);
   const migratorService = new ProjectMigratorService(paths, state, projectsService);
   const backupService = new BackupManagerService(paths, state, projectsService);
+  const folderTreeService = new FolderTreeService(paths, state, projectsService);
 
   const server = new McpServer({
     name: 'conversation-manager',
-    version: '1.0.5',
+    version: '1.0.6',
   });
 
   async function buildOverview(
@@ -287,7 +289,7 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
       description:
         'Open the Conversation Manager Dashboard (projects/conversations, Skill Vault junctions, and brain artifact organizer).',
       inputSchema: {
-        tab: z.enum(['dashboard', 'projects', 'vault', 'artifacts', 'config']).optional(),
+        tab: z.enum(['dashboard', 'projects', 'vault', 'artifacts', 'trees', 'config']).optional(),
         projectId: z.string().optional(),
         conversationId: z.string().optional(),
         workspacePath: z.string().optional(),
@@ -828,7 +830,7 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
       title: 'Refresh Conversation Manager State',
       description: 'App-only full refresh of Dashboard, Projects, Vault, and Artifacts.',
       inputSchema: {
-        tab: z.enum(['dashboard', 'projects', 'vault', 'artifacts', 'config']).optional(),
+        tab: z.enum(['dashboard', 'projects', 'vault', 'artifacts', 'trees', 'config']).optional(),
         projectId: z.string().optional(),
         conversationId: z.string().optional(),
         workspacePath: z.string().optional(),
@@ -1462,6 +1464,46 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
     },
   );
 
+  registerAppTool(
+    server,
+    'inspect_folder_tree',
+    {
+      title: 'Inspect Antigravity Folder Tree',
+      description:
+        'Build an annotated folder tree for Global Personal (~/.gemini, antigravity, Skill Vault), any Workspace project, or a unified Conversation tree.',
+      inputSchema: {
+        scopeKind: z.enum([
+          'global_gemini',
+          'global_antigravity',
+          'global_vault',
+          'workspace',
+          'conversation',
+        ]),
+        targetId: z.string().optional(),
+        maxDepth: z.number().int().min(1).max(6).optional(),
+        hideHeavy: z.boolean().optional(),
+      },
+      _meta: {
+        ui: { resourceUri: APP_URI },
+      },
+    },
+    async (args) => {
+      const tree = await folderTreeService.inspectTree(args);
+      return {
+        content: [
+          {
+            type: 'text',
+            text: `${tree.title} (${tree.totalItems} items, ${formatBytes(tree.totalBytes)})`,
+          },
+        ],
+        structuredContent: {
+          initialTab: 'trees',
+          tree,
+        },
+      };
+    },
+  );
+
   return {
     server,
     paths,
@@ -1471,5 +1513,6 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
     artifactService,
     migratorService,
     backupService,
+    folderTreeService,
   };
 }

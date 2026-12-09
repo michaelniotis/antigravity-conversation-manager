@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Archive,
   FolderKanban,
+  FolderTree,
   HardDrive,
   LayoutDashboard,
   RefreshCw,
@@ -18,6 +19,8 @@ import type {
   CustomDirectoryEntry,
   DeleteEmptyProjectsResult,
   ExportConversationResult,
+  FolderTreeResult,
+  FolderTreeScopeKind,
   OpenManagerPayload,
   ProjectSummary,
   TabId,
@@ -37,12 +40,18 @@ import { DashboardTab } from './components/DashboardTab';
 import { ProjectsTab } from './components/ProjectsTab';
 import { VaultTab } from './components/VaultTab';
 import { ArtifactsTab } from './components/ArtifactsTab';
+import { FolderTreesTab } from './components/FolderTreesTab';
 import { ConfigTab } from './components/ConfigTab';
 
 export const App: React.FC = () => {
   const [payload, setPayload] = useState<OpenManagerPayload | null>(null);
   const [activeTab, setActiveTab] = useState<TabId>('dashboard');
-  const [navFilter, setNavFilter] = useState<{ projectId?: string; conversationId?: string }>({});
+  const [navFilter, setNavFilter] = useState<{
+    projectId?: string;
+    conversationId?: string;
+    treeScopeKind?: FolderTreeScopeKind;
+    treeTargetId?: string;
+  }>({});
   const [busy, setBusy] = useState(false);
   const [showCleanGarbage, setShowCleanGarbage] = useState(false);
   const [viewMode, setViewMode] = useState<'amiga' | 'original'>(() => {
@@ -284,7 +293,7 @@ export const App: React.FC = () => {
   }, []);
 
   const { app, isConnected, error } = useApp({
-    appInfo: { name: 'Conversation Manager', version: '1.0.5' },
+    appInfo: { name: 'Conversation Manager', version: '1.0.6' },
     capabilities: {},
     onAppCreated: (createdApp) => {
       createdApp.ontoolinput = (input) => {
@@ -394,7 +403,15 @@ export const App: React.FC = () => {
   );
 
   const handleNavigate = useCallback(
-    (tab: TabId, opts?: { projectId?: string; conversationId?: string }) => {
+    (
+      tab: TabId,
+      opts?: {
+        projectId?: string;
+        conversationId?: string;
+        treeScopeKind?: FolderTreeScopeKind;
+        treeTargetId?: string;
+      },
+    ) => {
       setNavFilter(opts ?? {});
       setActiveTab(tab);
     },
@@ -418,6 +435,9 @@ export const App: React.FC = () => {
           break;
         case 'artifacts':
           handleNavigate('artifacts');
+          break;
+        case 'trees':
+          handleNavigate('trees');
           break;
         case 'clean_garbage':
           setShowCleanGarbage(true);
@@ -449,6 +469,7 @@ export const App: React.FC = () => {
       'projects',
       'vault',
       'artifacts',
+      'trees',
       'config',
     ];
     const currentIdx = (): number => {
@@ -456,7 +477,8 @@ export const App: React.FC = () => {
       if (activeTab === 'projects') return navFilter.projectId === 'ALL' ? 1 : 2;
       if (activeTab === 'vault') return 3;
       if (activeTab === 'artifacts') return 4;
-      if (activeTab === 'config') return 5;
+      if (activeTab === 'trees') return 5;
+      if (activeTab === 'config') return 6;
       return 0;
     };
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1077,6 +1099,9 @@ export const App: React.FC = () => {
               handleNavigate('artifacts', { conversationId, projectId });
               void loadScopedArtifacts({ conversationId, projectId });
             }}
+            onJumpToTree={(scopeKind, targetId) =>
+              handleNavigate('trees', { treeScopeKind: scopeKind, treeTargetId: targetId })
+            }
             onSearchTranscripts={async (query, projectId) => {
               const res = await callAppTool<{ matches?: TranscriptSearchMatch[] }>(
                 'app_search_transcripts',
@@ -1250,7 +1275,7 @@ export const App: React.FC = () => {
                   action: 'restore',
                   recordId,
                 });
-                setToast({ kind: 'success', text: 'Artifact restored from HDD Vault.' });
+                setToast({ kind: 'success', text: 'Artifact restored from Skill Vault.' });
                 await refreshAll({ tab: 'artifacts' });
               } catch (err) {
                 setToast({ kind: 'danger', text: (err as Error).message });
@@ -1265,6 +1290,31 @@ export const App: React.FC = () => {
               }
             }}
             onScanScoped={loadScopedArtifacts}
+          />
+        )}
+        {activeTab === 'trees' && (
+          <FolderTreesTab
+            overview={payload.overview}
+            projects={payload.projects}
+            conversations={payload.conversations}
+            busy={busy}
+            initialScopeKind={navFilter.treeScopeKind}
+            initialTargetId={navFilter.treeTargetId}
+            onInspectTree={async (params) => {
+              const res = await callAppTool<{ tree?: FolderTreeResult }>(
+                'inspect_folder_tree',
+                params,
+              );
+              if (!res?.tree) throw new Error('Empty folder tree result.');
+              return res.tree;
+            }}
+            onOpenFile={async (filePath) => {
+              const res = await openFileInAuxPane(app, filePath);
+              if (!res.ok) {
+                setToast({ kind: 'info', text: `${res.message} Path: ${filePath}` });
+              }
+            }}
+            onNotify={(kind, text) => setToast({ kind, text })}
           />
         )}
         {activeTab === 'config' && (
@@ -1407,7 +1457,9 @@ export const App: React.FC = () => {
     const activeLabel =
       activeTab === 'projects' && navFilter.projectId === 'ALL'
         ? 'ALL CONVERSATIONS'
-        : activeTab.toUpperCase();
+        : activeTab === 'trees'
+          ? 'FOLDER TREES'
+          : activeTab.toUpperCase();
 
     return (
       <div className="app-shell theme-amiga amiga-shell">
@@ -1512,6 +1564,12 @@ export const App: React.FC = () => {
             onClick={() => setActiveTab('artifacts')}
           >
             <Archive size={14} /> Artifacts
+          </button>
+          <button
+            className={`nav-tab ${activeTab === 'trees' ? 'active' : ''}`}
+            onClick={() => setActiveTab('trees')}
+          >
+            <FolderTree size={14} /> Folder Trees
           </button>
           <button
             className={`nav-tab ${activeTab === 'config' ? 'active' : ''}`}

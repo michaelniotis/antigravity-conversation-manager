@@ -20,6 +20,11 @@
   --border-2: var(--color-border-secondary, rgba(148, 163, 184, 0.14));
   --ring: var(--color-ring-primary, #38bdf8);
   --font: var(--font-sans, system-ui, -apple-system, Segoe UI, Roboto, sans-serif);
+
+  --bg-virtual: rgba(168, 85, 247, 0.10);
+  --bg-virtual-selected: rgba(168, 85, 247, 0.22);
+  --fg-virtual: #d8b4fe;
+  --border-virtual: rgba(192, 132, 252, 0.52);
 }
 
 .theme-amiga {
@@ -349,6 +354,79 @@ body,
 .list-row.selected {
   border-color: var(--ring);
   background: var(--bg-info);
+}
+
+.list-row.virtual-scope {
+  background: var(--bg-virtual);
+  border: 1px dashed var(--border-virtual);
+  border-left: 3px solid var(--fg-virtual);
+}
+
+.list-row.virtual-scope.selected {
+  background: var(--bg-virtual-selected);
+  border-color: var(--fg-virtual);
+  border-left-style: solid;
+}
+
+.card.virtual-scope {
+  background: linear-gradient(180deg, rgba(168, 85, 247, 0.12) 0%, var(--bg-2) 100%);
+  border: 1px dashed var(--border-virtual);
+  border-left: 3px solid var(--fg-virtual);
+}
+
+.badge.virtual {
+  background: var(--bg-virtual);
+  color: var(--fg-virtual);
+  border-color: var(--border-virtual);
+}
+
+.virtual-label {
+  color: var(--fg-virtual);
+}
+
+.virtual-scope-divider {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0 2px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--fg-virtual);
+}
+
+.virtual-scope-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--border-virtual);
+}
+
+.tree-node {
+  display: flex;
+  flex-direction: column;
+}
+
+.tree-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+  border: 1px solid transparent;
+}
+
+.tree-row:hover {
+  background: var(--bg-3);
+  border-color: var(--border-2);
+}
+
+.tree-children {
+  display: flex;
+  flex-direction: column;
 }
 
 .banner {

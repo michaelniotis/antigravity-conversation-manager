@@ -8,6 +8,7 @@ import {
   FileText,
   FolderInput,
   FolderPlus,
+  FolderTree,
   GitFork,
   HardDriveDownload,
   History,
@@ -142,6 +143,7 @@ interface ProjectsTabProps {
   }) => Promise<void>;
   onAttachContextToChat?: (conv: ConversationEntry) => Promise<void>;
   onJumpToArtifacts: (conversationId: string, projectId: string) => void;
+  onJumpToTree?: (scopeKind: 'workspace' | 'conversation', targetId: string) => void;
   onSearchTranscripts?: (query: string, projectId?: string) => Promise<TranscriptSearchMatch[]>;
   onExportConversationMarkdown?: (conversationId: string) => Promise<void>;
   onOpenFile?: (filePath: string) => Promise<void>;
@@ -208,6 +210,7 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
   onRequestLiveMoveViaChat,
   onAttachContextToChat,
   onJumpToArtifacts,
+  onJumpToTree,
   onSearchTranscripts,
   onExportConversationMarkdown,
   onOpenFile,
@@ -570,29 +573,45 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
               <strong>All Projects &amp; Workspaces</strong>
               <span className="badge tabular">{conversations.length}</span>
             </button>
-            {projects.map((p) => (
-              <div
-                key={p.id}
-                role="button"
-                tabIndex={0}
-                className={`list-row ${selectedProjectId === p.id ? 'selected' : ''}`}
-                style={{ width: '100%', textAlign: 'left', cursor: 'pointer', color: 'inherit' }}
-                onClick={() => setSelectedProjectId(p.id)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    setSelectedProjectId(p.id);
-                  }
-                }}
-              >
-                <div style={{ minWidth: 0, flex: 1 }}>
-                  <div className="truncate" style={{ fontWeight: 600 }}>
-                    {p.name}
-                  </div>
-                  <div className="stat-label mono truncate">
-                    {p.workspacePaths[0] || (p.isVirtual ? 'Virtual scope' : p.id)}
-                  </div>
-                </div>
+            {projects.map((p, idx) => {
+              const showVirtualDivider =
+                p.isVirtual && (idx === 0 || !projects[idx - 1]?.isVirtual);
+              return (
+                <React.Fragment key={p.id}>
+                  {showVirtualDivider && (
+                    <div className="virtual-scope-divider">Virtual Scopes</div>
+                  )}
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    className={`list-row ${p.isVirtual ? 'virtual-scope' : ''} ${selectedProjectId === p.id ? 'selected' : ''}`}
+                    style={{ width: '100%', textAlign: 'left', cursor: 'pointer', color: 'inherit' }}
+                    onClick={() => setSelectedProjectId(p.id)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setSelectedProjectId(p.id);
+                      }
+                    }}
+                  >
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+                        <span className="truncate" style={{ fontWeight: 600 }}>
+                          {p.name}
+                        </span>
+                        {p.isVirtual && (
+                          <span
+                            className="badge virtual"
+                            style={{ fontSize: 9, padding: '0 4px', lineHeight: '14px' }}
+                          >
+                            VIRTUAL
+                          </span>
+                        )}
+                      </div>
+                      <div className={`stat-label mono truncate ${p.isVirtual ? 'virtual-label' : ''}`}>
+                        {p.workspacePaths[0] || (p.isVirtual ? 'Virtual scope' : p.id)}
+                      </div>
+                    </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                   {!p.isVirtual && (
                     <button
@@ -635,7 +654,9 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                   </div>
                 </div>
               </div>
-            ))}
+                </React.Fragment>
+              );
+            })}
           </div>
         </div>
 
@@ -677,12 +698,17 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
 
       <div className="list-stack" style={{ gap: 10 }}>
         {selectedProject && (
-          <div className="card">
+          <div className={`card ${selectedProject.isVirtual ? 'virtual-scope' : ''}`}>
             <div className="card-header">
               <div style={{ minWidth: 0, flex: '1 1 220px' }}>
-                <div>{selectedProject.name}</div>
-                <div className="stat-label mono truncate">
-                  {selectedProject.workspacePaths[0] || selectedProject.id}
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  <span>{selectedProject.name}</span>
+                  {selectedProject.isVirtual && (
+                    <span className="badge virtual">Virtual Scope</span>
+                  )}
+                </div>
+                <div className={`stat-label mono truncate ${selectedProject.isVirtual ? 'virtual-label' : ''}`}>
+                  {selectedProject.workspacePaths[0] || (selectedProject.isVirtual ? `Virtual scope · ${selectedProject.id}` : selectedProject.id)}
                 </div>
               </div>
               <div className="toolbar">
@@ -709,6 +735,15 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                     }
                   >
                     <FolderInput size={12} /> Migrate Folder
+                  </button>
+                )}
+                {!selectedProject.isVirtual && onJumpToTree && (
+                  <button
+                    className="btn sm"
+                    disabled={busy}
+                    onClick={() => onJumpToTree('workspace', selectedProject.id)}
+                  >
+                    <FolderTree size={12} /> Folder Tree
                   </button>
                 )}
                 <button
@@ -1080,6 +1115,15 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                   >
                     Artifacts ({c.artifactCount})
                   </button>
+                  {onJumpToTree && (
+                    <button
+                      className="btn sm"
+                      title="Inspect unified Antigravity folder tree for this conversation"
+                      onClick={() => onJumpToTree('conversation', c.id)}
+                    >
+                      <FolderTree size={12} /> Tree
+                    </button>
+                  )}
                   {onExportConversationMarkdown && (
                     <button
                       className="btn sm"

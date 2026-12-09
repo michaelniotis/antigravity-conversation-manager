@@ -21,6 +21,7 @@ import { VaultSymlinksService } from '../src/server/services/vaultSymlinks.js';
 import { ArtifactOrganizerService } from '../src/server/services/artifactOrganizer.js';
 import { ProjectMigratorService } from '../src/server/services/projectMigrator.js';
 import { BackupManagerService } from '../src/server/services/backupManager.js';
+import { FolderTreeService, formatAsciiFolderTree } from '../src/server/services/folderTree.js';
 import { AMIGA_TRACKS } from '../src/app/assets/tracks.js';
 import { DROP_THE_PANIC_MOD_BASE64 } from '../src/app/assets/dropThePanicTrack.js';
 import { IMPLODER_XM_BASE64 } from '../src/app/assets/imploderTrack.js';
@@ -1620,5 +1621,59 @@ describe('Subagent parent tracking, transcript search, and Markdown export', () 
     expect(exported.markdown).toContain('## Brain Artifacts');
     expect(exported.markdown).toContain('## Transcript');
     expect(exported.stepCount).toBeGreaterThan(0);
+  });
+});
+
+describe('FolderTreeService (Global Personal, Workspace & Unified Conversation trees)', () => {
+  it('builds annotated global, workspace, and conversation folder trees and formats ASCII tree output', async () => {
+    const env = createFixtureEnv();
+    const svc = new ProjectsConversationsService(env.paths, env.state);
+    const treeSvc = new FolderTreeService(env.paths, env.state, svc);
+
+    // 1. Global Personal (~/.gemini) tree with Role Annotations & heavy-dir filtering
+    fs.mkdirSync(path.join(env.paths.geminiRoot, 'node_modules', 'pkg'), { recursive: true });
+    fs.writeFileSync(path.join(env.paths.geminiRoot, 'node_modules', 'pkg', 'index.js'), 'x', 'utf8');
+
+    const globalTree = await treeSvc.inspectTree({
+      scopeKind: 'global_gemini',
+      maxDepth: 4,
+      hideHeavy: true,
+    });
+    expect(globalTree.roots).toHaveLength(1);
+    const rootChildren = globalTree.roots[0].children ?? [];
+    expect(rootChildren.some((c) => c.name === 'node_modules')).toBe(false);
+    const configNode = rootChildren.find((c) => c.name === 'config');
+    expect(configNode?.antigravityRole?.label).toBe('Project Registry & Settings');
+    const projectsNode = configNode?.children?.find((c) => c.name === 'projects');
+    expect(projectsNode?.antigravityRole?.label).toBe('Workspace UUID JSONs');
+
+    // 2. Unified Conversation Tree combining brain/, conversations/.db, annotations/.pbtxt
+    fs.mkdirSync(env.paths.conversationsDir, { recursive: true });
+    fs.writeFileSync(path.join(env.paths.conversationsDir, `${env.convId}.db`), 'dbbytes', 'utf8');
+    fs.mkdirSync(env.paths.annotationsDir, { recursive: true });
+    fs.writeFileSync(path.join(env.paths.annotationsDir, `${env.convId}.pbtxt`), 'title:"Test"', 'utf8');
+
+    const convTree = await treeSvc.inspectTree({
+      scopeKind: 'conversation',
+      targetId: env.convId,
+      maxDepth: 4,
+    });
+    expect(convTree.roots.some((r) => r.name.includes(`brain/${env.convId}`))).toBe(true);
+    expect(convTree.roots.some((r) => r.name.includes(`conversations/${env.convId}.db`))).toBe(true);
+    expect(convTree.roots.some((r) => r.name.includes(`annotations/${env.convId}.pbtxt`))).toBe(true);
+
+    const ascii = formatAsciiFolderTree(convTree.roots);
+    expect(ascii).toContain('plan.md');
+    expect(ascii).toContain('transcript.jsonl');
+
+    // 3. Workspace tree
+    fs.mkdirSync(path.join(env.workspaceRoot, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(env.workspaceRoot, 'src', 'app.ts'), 'export const x = 1;', 'utf8');
+    const wsTree = await treeSvc.inspectTree({
+      scopeKind: 'workspace',
+      targetId: env.workspaceRoot,
+      maxDepth: 3,
+    });
+    expect(wsTree.roots[0].children?.some((c) => c.name === 'src')).toBe(true);
   });
 });

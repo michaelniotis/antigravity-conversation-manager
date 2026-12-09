@@ -1,4 +1,39 @@
-export type TabId = 'dashboard' | 'projects' | 'vault' | 'artifacts' | 'config';
+export type TabId = 'dashboard' | 'projects' | 'vault' | 'artifacts' | 'trees' | 'config';
+
+export type FolderTreeScopeKind =
+  | 'global_gemini'
+  | 'global_antigravity'
+  | 'global_vault'
+  | 'workspace'
+  | 'conversation';
+
+export interface FolderTreeRoleBadge {
+  label: string;
+  tone: 'info' | 'success' | 'warning' | 'virtual';
+  description: string;
+}
+
+export interface FolderTreeNode {
+  name: string;
+  fullPath: string;
+  kind: 'dir' | 'file' | 'symlink' | 'missing';
+  bytes: number;
+  itemCount: number;
+  symlinkTarget?: string | null;
+  antigravityRole?: FolderTreeRoleBadge | null;
+  children?: FolderTreeNode[];
+  truncated?: boolean;
+}
+
+export interface FolderTreeResult {
+  scopeKind: FolderTreeScopeKind;
+  title: string;
+  subtitle: string;
+  roots: FolderTreeNode[];
+  totalBytes: number;
+  totalItems: number;
+  maxDepth: number;
+}
 
 export type ArchiveMode = 'move_index' | 'copy_only' | 'move_symlink';
 

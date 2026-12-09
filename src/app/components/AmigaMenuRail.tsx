@@ -9,6 +9,7 @@ export type AmigaMenuAction =
   | 'projects'
   | 'vault'
   | 'artifacts'
+  | 'trees'
   | 'clean_garbage'
   | 'config'
   | 'sync'
@@ -55,6 +56,7 @@ export const AMIGA_NAV_ORDER: AmigaMenuAction[] = [
   'projects',
   'vault',
   'artifacts',
+  'trees',
   'clean_garbage',
   'config',
   'sync',
@@ -99,6 +101,7 @@ export const AmigaMenuRail: React.FC<AmigaMenuRailProps> = ({
     { id: 'projects', label: `Projects (${projectCount})`, group: 1 },
     { id: 'vault', label: 'Skill Vault', group: 1 },
     { id: 'artifacts', label: 'Artifacts', group: 1 },
+    { id: 'trees', label: 'Folder Trees', group: 1 },
     { id: 'clean_garbage', label: `Clean Garbage (${garbageCount})`, group: 2 },
     { id: 'config', label: 'Config', group: 2 },
     { id: 'sync', label: busy ? 'Syncing...' : 'Sync All Now', group: 2 },
@@ -113,6 +116,7 @@ export const AmigaMenuRail: React.FC<AmigaMenuRailProps> = ({
     if (id === 'projects') return activeTab === 'projects' && !allConversationsSelected;
     if (id === 'vault') return activeTab === 'vault';
     if (id === 'artifacts') return activeTab === 'artifacts';
+    if (id === 'trees') return activeTab === 'trees';
     if (id === 'config') return activeTab === 'config';
     return false;
   };
