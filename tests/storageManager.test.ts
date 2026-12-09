@@ -22,6 +22,7 @@ import { ArtifactOrganizerService } from '../src/server/services/artifactOrganiz
 import { ProjectMigratorService } from '../src/server/services/projectMigrator.js';
 import { BackupManagerService } from '../src/server/services/backupManager.js';
 import { FolderTreeService, formatAsciiFolderTree } from '../src/server/services/folderTree.js';
+import { ScheduledTasksService, buildScheduleArgs, parseScheduleArgs } from '../src/server/services/scheduledTasks.js';
 import { AMIGA_TRACKS } from '../src/app/assets/tracks.js';
 import { DROP_THE_PANIC_MOD_BASE64 } from '../src/app/assets/dropThePanicTrack.js';
 import { IMPLODER_XM_BASE64 } from '../src/app/assets/imploderTrack.js';
@@ -1711,5 +1712,152 @@ describe('FolderTreeService (Global Personal, Workspace & Unified Conversation t
     const outsideFile = path.join(outsideDir, 'secret.txt');
     fs.writeFileSync(outsideFile, 'nope', 'utf8');
     expect(() => treeSvc.readFilePreview(outsideFile)).toThrow(/Access denied/i);
+  });
+});
+
+describe('ScheduledTasksService (Scheduled sidecar detection, annotation & updates)', () => {
+  it('parses and builds schedule args with CRON_TZ and --reuse-conversation', () => {
+    const parsed = parseScheduleArgs([
+      'CRON_TZ=Europe/Athens 0 */6 * * *',
+      '--reuse-conversation',
+      'agentapi',
+      'new-conversation',
+      '--',
+      'Run the audit',
+    ]);
+    expect(parsed.cronTz).toBe('Europe/Athens');
+    expect(parsed.cronExpression).toBe('0 */6 * * *');
+    expect(parsed.reuseConversation).toBe(true);
+    expect(parsed.prompt).toBe('Run the audit');
+
+    const rebuilt = buildScheduleArgs({
+      cronSchedule: 'CRON_TZ=UTC 30 9 * * 1-5',
+      reuseConversation: false,
+      prompt: 'Check status',
+    });
+    expect(rebuilt).toEqual(['CRON_TZ=UTC 30 9 * * 1-5', 'agentapi', 'new-conversation', '--', 'Check status']);
+
+    expect(() =>
+      buildScheduleArgs({ cronSchedule: 'not a cron', reuseConversation: false, prompt: 'x' }),
+    ).toThrow(/Invalid 5-field cron/i);
+  });
+
+  it('detects scheduled sidecars, annotates projects/conversations, detects legacy path mismatches, and updates schedule + syncs project paths', async () => {
+    const env = createFixtureEnv();
+    const svc = new ProjectsConversationsService(env.paths, env.state);
+    const createdProj = svc.createProject({ name: 'ansible-secrets-audit', folderPath: env.workspaceRoot });
+
+    const sidecarId = 'ansible-secrets-audit';
+    const sidecarDir = path.join(env.paths.configDir, 'sidecars', sidecarId);
+    fs.mkdirSync(sidecarDir, { recursive: true });
+    const staleFolder = path.join(path.dirname(env.workspaceRoot), 'legacy-location', 'ansible-secrets-audit');
+    fs.writeFileSync(
+      path.join(sidecarDir, 'sidecar.json'),
+      JSON.stringify({
+        builtin: 'schedule',
+        args: [
+          'CRON_TZ=Europe/Athens 0 */6 * * *',
+          'agentapi',
+          'new-conversation',
+          '--',
+          `Run audit in ${staleFolder}`,
+        ],
+        restart_policy: 'always',
+        display_name: 'Ansible Audit',
+        description: 'Every 6h',
+        agent_permissions: {
+          workspace_uris: [pathToFolderUri(staleFolder)],
+          access_grants: [staleFolder],
+        },
+      }),
+      'utf8',
+    );
+
+    fs.mkdirSync(env.paths.configDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(env.paths.configDir, 'config.json'),
+      JSON.stringify({
+        sidecars: {
+          [sidecarId]: {
+            enabled: true,
+            projectId: createdProj.id,
+            resolvedPermissions: {
+              workspaceUris: [pathToFolderUri(staleFolder)],
+              accessGrants: [staleFolder],
+            },
+          },
+        },
+      }),
+      'utf8',
+    );
+
+    const eventsDir = path.join(env.paths.antigravityDir, 'sidecar_data', sidecarId, 'events');
+    fs.mkdirSync(eventsDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(eventsDir, '00001.json'),
+      JSON.stringify({
+        timestampMs: String(Date.now()),
+        payload: { newConversation: { conversationId: env.convId } },
+      }),
+      'utf8',
+    );
+
+    const { projects, conversations } = await svc.listProjectsAndConversations({ includeArchived: true });
+    const schedSvc = new ScheduledTasksService(env.paths);
+    const tasks = schedSvc.listScheduledTasks(projects, conversations);
+
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0].sidecarId).toBe(sidecarId);
+    expect(tasks[0].enabled).toBe(true);
+    expect(tasks[0].projectId).toBe(createdProj.id);
+    expect(tasks[0].hasLegacyPathMismatch).toBe(true);
+    expect(tasks[0].spawnedConversationIds).toContain(env.convId.toLowerCase());
+
+    schedSvc.annotateProjectsAndConversations(projects, conversations, tasks);
+    const projEntry = projects.find((p) => p.id === createdProj.id);
+    const convEntry = conversations.find((c) => c.id === env.convId);
+    expect(projEntry?.scheduledSidecarId).toBe(sidecarId);
+    expect(projEntry?.scheduledCron).toBe('CRON_TZ=Europe/Athens 0 */6 * * *');
+    expect(convEntry?.scheduledSidecarId).toBe(sidecarId);
+
+    const updated = schedSvc.updateScheduledTask(
+      {
+        sidecarId,
+        enabled: false,
+        cronSchedule: 'CRON_TZ=Europe/Athens 0 */12 * * *',
+        reuseConversation: true,
+        syncPathsToProject: true,
+        projectId: createdProj.id,
+      },
+      projects,
+      conversations,
+    );
+
+    expect(updated.enabled).toBe(false);
+    expect(updated.reuseConversation).toBe(true);
+    expect(updated.cronSchedule).toBe('CRON_TZ=Europe/Athens 0 */12 * * *');
+    expect(updated.hasLegacyPathMismatch).toBe(false);
+    expect(updated.accessGrants).toEqual([path.resolve(env.workspaceRoot)]);
+    expect(updated.prompt).toContain(path.resolve(env.workspaceRoot));
+
+    const updatedProjJson = JSON.parse(
+      fs.readFileSync(path.join(env.paths.projectsDir, `${createdProj.id}.json`), 'utf8'),
+    ) as { sidecar?: { sidecarId?: string } };
+    expect(updatedProjJson.sidecar?.sidecarId).toBe(sidecarId);
+
+    // Rename project folder and confirm sidecar paths auto-sync
+    const renamedPath = path.join(path.dirname(env.workspaceRoot), 'ansible-secrets-audit-renamed');
+    svc.renameOrUpdateProject({
+      projectId: createdProj.id,
+      name: 'ansible-secrets-audit-renamed',
+      folderPath: renamedPath,
+      renameFolderOnDisk: true,
+    });
+
+    const reloaded = await svc.listProjectsAndConversations({ includeArchived: true });
+    const afterRename = schedSvc.listScheduledTasks(reloaded.projects, reloaded.conversations);
+    expect(afterRename[0].hasLegacyPathMismatch).toBe(false);
+    expect(afterRename[0].accessGrants).toEqual([path.resolve(renamedPath)]);
+    expect(afterRename[0].prompt).toContain(path.resolve(renamedPath));
   });
 });

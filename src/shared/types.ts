@@ -1,6 +1,6 @@
-export const APP_VERSION = '1.0.8';
+export const APP_VERSION = '1.0.9';
 
-export type TabId = 'dashboard' | 'projects' | 'vault' | 'artifacts' | 'trees' | 'config';
+export type TabId = 'dashboard' | 'projects' | 'vault' | 'artifacts' | 'trees' | 'scheduled' | 'config';
 
 export type FolderTreeScopeKind =
   | 'global_gemini'
@@ -128,6 +128,9 @@ export interface ProjectSummary {
   isVirtual: boolean;
   hasConfigFile?: boolean;
   isSidecar?: boolean;
+  scheduledSidecarId?: string;
+  scheduledCron?: string;
+  scheduledEnabled?: boolean;
 }
 
 export interface DeleteEmptyProjectsResult {
@@ -165,6 +168,9 @@ export interface ConversationEntry {
   parentConversationId?: string | null;
   parentTitle?: string | null;
   childCount?: number;
+  scheduledSidecarId?: string;
+  scheduledCron?: string;
+  scheduledEnabled?: boolean;
 }
 
 export interface TranscriptSearchMatch {
@@ -334,6 +340,53 @@ export interface OpenManagerPayload {
   archiveManifest: ArchivedManifestRecord[];
   backups: BackupRecord[];
   unregisteredFolders: UnregisteredProjectFolder[];
+  scheduledTasks?: ScheduledTaskEntry[];
+}
+
+export interface ScheduledTaskRun {
+  timestampIso: string;
+  conversationId: string;
+  title?: string;
+  error?: string;
+}
+
+export interface ScheduledTaskEntry {
+  sidecarId: string;
+  sidecarJsonPath: string;
+  displayName: string;
+  description: string;
+  enabled: boolean;
+  restartPolicy: string;
+  cronSchedule: string;
+  cronExpression: string;
+  cronTz: string;
+  reuseConversation: boolean;
+  prompt: string;
+  workspaceUris: string[];
+  accessGrants: string[];
+  projectId: string | null;
+  projectName: string | null;
+  projectWorkspacePath: string | null;
+  hasLegacyPathMismatch: boolean;
+  legacyPathDetails: string[];
+  nextExecutionText: string | null;
+  lastRunAt: string | null;
+  spawnedConversationIds: string[];
+  recentRuns: ScheduledTaskRun[];
+}
+
+export interface UpdateScheduledTaskInput {
+  sidecarId: string;
+  displayName?: string;
+  description?: string;
+  enabled?: boolean;
+  cronSchedule?: string;
+  reuseConversation?: boolean;
+  prompt?: string;
+  workspaceUris?: string[];
+  accessGrants?: string[];
+  projectId?: string | null;
+  syncPathsToProject?: boolean;
 }
 
 export interface FilePreviewResult {

@@ -39,6 +39,7 @@ import {
   rewriteBrainMarkdownLinks,
   type RewriteBrainLinksResult,
 } from './brainArtifacts.js';
+import { syncSidecarPathsForProject } from './scheduledTasks.js';
 import type { PluginStateStore } from '../state.js';
 
 interface RawProjectFile {
@@ -1556,16 +1557,16 @@ export class ProjectsConversationsService {
       [key: string]: unknown;
     };
 
+    const oldUri = rawProj.projectResources?.resources?.[0]?.folderUri || '';
+    const oldPath = oldUri ? path.resolve(folderUriToPath(oldUri)) : '';
+
     if (
       params.projectId === 'outside-of-project' ||
       params.projectId === 'default-cli-project' ||
-      rawProj.sidecar
+      (rawProj.sidecar && !oldUri)
     ) {
       throw new Error(`Cannot rename or edit virtual/sidecar project "${params.projectId}".`);
     }
-
-    const oldUri = rawProj.projectResources?.resources?.[0]?.folderUri || '';
-    const oldPath = oldUri ? path.resolve(folderUriToPath(oldUri)) : '';
 
     if (params.name !== undefined) {
       const cleanName = params.name.trim();
@@ -1666,6 +1667,9 @@ export class ProjectsConversationsService {
 
         // Sync workspace_uris, binary raw_summary protobuf, and per-conversation trajectory DBs
         syncProjectWorkspaceUriInDbs(this.paths, params.projectId, finalUri);
+        if (oldPath) {
+          syncSidecarPathsForProject(this.paths, params.projectId, oldPath, finalFolder);
+        }
 
         if (this.state) {
           const cfg = this.state.getConfig();

@@ -3,6 +3,7 @@ import {
   Archive,
   ArrowUpDown,
   CheckSquare,
+  Clock,
   Eye,
   FileDown,
   FileText,
@@ -144,6 +145,7 @@ interface ProjectsTabProps {
   onAttachContextToChat?: (conv: ConversationEntry) => Promise<void>;
   onJumpToArtifacts: (conversationId: string, projectId: string) => void;
   onJumpToTree?: (scopeKind: 'workspace' | 'conversation', targetId: string) => void;
+  onJumpToScheduled?: (sidecarId: string) => void;
   onSearchTranscripts?: (query: string, projectId?: string) => Promise<TranscriptSearchMatch[]>;
   onExportConversationMarkdown?: (conversationId: string) => Promise<void>;
   onOpenFile?: (filePath: string) => Promise<void>;
@@ -211,6 +213,7 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
   onAttachContextToChat,
   onJumpToArtifacts,
   onJumpToTree,
+  onJumpToScheduled,
   onSearchTranscripts,
   onExportConversationMarkdown,
   onOpenFile,
@@ -219,7 +222,8 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
 }) => {
   const [selectedProjectId, setSelectedProjectId] = useState<string>(initialProjectId || 'ALL');
   const [sourceFilter, setSourceFilter] = useState<string>('ALL');
-  const [quickFilter, setQuickFilter] = useState<'ALL' | 'HEAVY' | 'ARTIFACTS' | 'TRANSCRIPT'>('ALL');
+  const [quickFilter, setQuickFilter] = useState<'ALL' | 'HEAVY' | 'ARTIFACTS' | 'TRANSCRIPT' | 'SCHEDULED'>('ALL');
+  const [showScheduledOnly, setShowScheduledOnly] = useState<boolean>(false);
   const [sortBy, setSortBy] = useState<
     'updated_desc' | 'updated_asc' | 'size_desc' | 'steps_desc' | 'pinned_first' | 'title_asc'
   >('updated_desc');
@@ -374,6 +378,16 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
     [conversations],
   );
 
+  const scheduledProjectsCount = useMemo(
+    () => projects.filter((p) => Boolean(p.scheduledSidecarId)).length,
+    [projects],
+  );
+
+  const visibleProjects = useMemo(
+    () => (showScheduledOnly ? projects.filter((p) => Boolean(p.scheduledSidecarId)) : projects),
+    [projects, showScheduledOnly],
+  );
+
   const filteredConversations = useMemo(() => {
     const q = query.trim().toLowerCase();
     const filtered = conversations.filter((c) => {
@@ -384,6 +398,7 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
       if (quickFilter === 'HEAVY' && c.totalBytes < 50 * 1024 * 1024) return false;
       if (quickFilter === 'ARTIFACTS' && c.artifactCount === 0) return false;
       if (quickFilter === 'TRANSCRIPT' && !c.hasTranscript) return false;
+      if (quickFilter === 'SCHEDULED' && !c.scheduledSidecarId) return false;
       if (q) {
         const hay = `${c.title} ${c.id} ${c.projectName} ${c.workspacePath || ''} ${c.tags.join(' ')} ${c.parentTitle || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
@@ -559,6 +574,16 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
             <span className="stat-label mono truncate" style={{ flex: 1 }} title={projectsRoot}>
               Root: {projectsRoot}
             </span>
+            {scheduledProjectsCount > 0 && (
+              <button
+                type="button"
+                className={`btn sm ${showScheduledOnly ? 'primary' : ''}`}
+                title="Show only projects with an attached scheduled automation"
+                onClick={() => setShowScheduledOnly((v) => !v)}
+              >
+                <Clock size={11} /> Scheduled ({scheduledProjectsCount})
+              </button>
+            )}
             <button className="btn sm" onClick={onOpenConfig} title="Configure directories in Config tab">
               <Settings size={11} /> Configure
             </button>
@@ -573,9 +598,9 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
               <strong>All Projects &amp; Workspaces</strong>
               <span className="badge tabular">{conversations.length}</span>
             </button>
-            {projects.map((p, idx) => {
+            {visibleProjects.map((p, idx) => {
               const showVirtualDivider =
-                p.isVirtual && (idx === 0 || !projects[idx - 1]?.isVirtual);
+                p.isVirtual && (idx === 0 || !visibleProjects[idx - 1]?.isVirtual);
               return (
                 <React.Fragment key={p.id}>
                   {showVirtualDivider && (
@@ -599,6 +624,15 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                         <span className="truncate" style={{ fontWeight: 600 }}>
                           {p.name}
                         </span>
+                        {p.scheduledSidecarId && (
+                          <span
+                            className={`badge ${p.scheduledEnabled === false ? 'warning' : 'info'}`}
+                            style={{ fontSize: 9, padding: '0 4px', lineHeight: '14px' }}
+                            title={`Scheduled sidecar: ${p.scheduledSidecarId}${p.scheduledCron ? ` (${p.scheduledCron})` : ''}`}
+                          >
+                            <Clock size={9} /> {p.scheduledEnabled === false ? 'PAUSED' : 'SCHED'}
+                          </span>
+                        )}
                         {p.isVirtual && (
                           <span
                             className="badge virtual"
@@ -706,6 +740,16 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                   {selectedProject.isVirtual && (
                     <span className="badge virtual">Virtual Scope</span>
                   )}
+                  {selectedProject.scheduledSidecarId && (
+                    <span
+                      className={`badge ${selectedProject.scheduledEnabled === false ? 'warning' : 'info'}`}
+                      title={`Scheduled sidecar ${selectedProject.scheduledSidecarId}`}
+                    >
+                      <Clock size={10} /> Scheduled
+                      {selectedProject.scheduledCron ? `: ${selectedProject.scheduledCron}` : ''}
+                      {selectedProject.scheduledEnabled === false ? ' (Paused)' : ''}
+                    </span>
+                  )}
                 </div>
                 <div className={`stat-label mono truncate ${selectedProject.isVirtual ? 'virtual-label' : ''}`}>
                   {selectedProject.workspacePaths[0] || (selectedProject.isVirtual ? `Virtual scope · ${selectedProject.id}` : selectedProject.id)}
@@ -735,6 +779,15 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                     }
                   >
                     <FolderInput size={12} /> Migrate Folder
+                  </button>
+                )}
+                {selectedProject.scheduledSidecarId && onJumpToScheduled && (
+                  <button
+                    className="btn sm"
+                    disabled={busy}
+                    onClick={() => onJumpToScheduled(selectedProject.scheduledSidecarId!)}
+                  >
+                    <Clock size={12} /> Edit Schedule
                   </button>
                 )}
                 {!selectedProject.isVirtual && onJumpToTree && (
@@ -834,13 +887,16 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
               className="select"
               value={quickFilter}
               onChange={(e) =>
-                setQuickFilter(e.target.value as 'ALL' | 'HEAVY' | 'ARTIFACTS' | 'TRANSCRIPT')
+                setQuickFilter(
+                  e.target.value as 'ALL' | 'HEAVY' | 'ARTIFACTS' | 'TRANSCRIPT' | 'SCHEDULED',
+                )
               }
             >
               <option value="ALL">All Conversations</option>
               <option value="HEAVY">Heavy (&ge; 50 MB)</option>
               <option value="ARTIFACTS">Has Artifacts</option>
               <option value="TRANSCRIPT">Has Transcript</option>
+              <option value="SCHEDULED">Scheduled Runs</option>
             </select>
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
               <ArrowUpDown size={13} />
@@ -1063,6 +1119,14 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                       )}
                       {c.pinned && <span className="badge success">Pinned</span>}
                       {c.archived && <span className="badge warning">Archived</span>}
+                      {c.scheduledSidecarId && (
+                        <span
+                          className={`badge ${c.scheduledEnabled === false ? 'warning' : 'info'}`}
+                          title={`Spawned by scheduled task ${c.scheduledSidecarId}${c.scheduledCron ? ` (${c.scheduledCron})` : ''}`}
+                        >
+                          <Clock size={10} /> Scheduled Run
+                        </span>
+                      )}
                       {c.isGhost && (
                         <span
                           className="badge danger"
@@ -1122,6 +1186,15 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                       onClick={() => onJumpToTree('conversation', c.id)}
                     >
                       <FolderTree size={12} /> Tree
+                    </button>
+                  )}
+                  {c.scheduledSidecarId && onJumpToScheduled && (
+                    <button
+                      className="btn sm"
+                      title={`Inspect scheduled task ${c.scheduledSidecarId}`}
+                      onClick={() => onJumpToScheduled(c.scheduledSidecarId!)}
+                    >
+                      <Clock size={12} /> Schedule
                     </button>
                   )}
                   {onExportConversationMarkdown && (

@@ -11,6 +11,7 @@ import {
 import { syncProjectWorkspaceUriInDbs } from '../protoPatch.js';
 import type { PluginStateStore } from '../state.js';
 import type { ProjectsConversationsService } from './projectsConversations.js';
+import { syncSidecarPathsForProject } from './scheduledTasks.js';
 
 export interface MigrationResult {
   projectId: string;
@@ -294,6 +295,7 @@ export class ProjectMigratorService {
 
     // Sync workspace_uris, raw_summary protobuf & trajectory_metadata_blob (with rotated .bak first)
     syncProjectWorkspaceUriInDbs(this.paths, params.projectId, newFolderUri);
+    syncSidecarPathsForProject(this.paths, params.projectId, sourceResolved, targetResolved);
 
     // Update workspace bookmarks
     const config = this.state.getConfig();

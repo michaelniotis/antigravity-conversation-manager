@@ -33,6 +33,7 @@ import { ArtifactOrganizerService } from './services/artifactOrganizer.js';
 import { ProjectMigratorService } from './services/projectMigrator.js';
 import { BackupManagerService } from './services/backupManager.js';
 import { FolderTreeService } from './services/folderTree.js';
+import { ScheduledTasksService } from './services/scheduledTasks.js';
 
 export const APP_URI = 'ui://conversation-manager/app.html';
 
@@ -104,6 +105,7 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
   const migratorService = new ProjectMigratorService(paths, state, projectsService);
   const backupService = new BackupManagerService(paths, state, projectsService);
   const folderTreeService = new FolderTreeService(paths, state, projectsService);
+  const scheduledService = new ScheduledTasksService(paths);
 
   const server = new McpServer({
     name: 'conversation-manager',
@@ -217,6 +219,8 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
     const { projects, conversations } = await projectsService.listProjectsAndConversations({
       includeArchived: true,
     });
+    const scheduledTasks = scheduledService.listScheduledTasks(projects, conversations);
+    scheduledService.annotateProjectsAndConversations(projects, conversations, scheduledTasks);
     const vaultOverview = await vaultService.getOverview(params?.workspacePath);
     const backups = backupService.getBackupsWithStatus();
     const overview = await buildOverview(projects.length, conversations, {
@@ -246,6 +250,7 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
       archiveManifest,
       backups,
       unregisteredFolders,
+      scheduledTasks,
     };
   }
 
@@ -290,7 +295,7 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
       description:
         'Open the Conversation Manager Dashboard (projects/conversations, Skill Vault junctions, and brain artifact organizer).',
       inputSchema: {
-        tab: z.enum(['dashboard', 'projects', 'vault', 'artifacts', 'trees', 'config']).optional(),
+        tab: z.enum(['dashboard', 'projects', 'vault', 'artifacts', 'trees', 'scheduled', 'config']).optional(),
         projectId: z.string().optional(),
         conversationId: z.string().optional(),
         workspacePath: z.string().optional(),
@@ -831,7 +836,7 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
       title: 'Refresh Conversation Manager State',
       description: 'App-only full refresh of Dashboard, Projects, Vault, and Artifacts.',
       inputSchema: {
-        tab: z.enum(['dashboard', 'projects', 'vault', 'artifacts', 'trees', 'config']).optional(),
+        tab: z.enum(['dashboard', 'projects', 'vault', 'artifacts', 'trees', 'scheduled', 'config']).optional(),
         projectId: z.string().optional(),
         conversationId: z.string().optional(),
         workspacePath: z.string().optional(),
@@ -1561,6 +1566,82 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
     },
   );
 
+  registerAppTool(
+    server,
+    'list_scheduled_tasks',
+    {
+      title: 'List Scheduled Tasks & Automations',
+      description:
+        'Detect all Antigravity scheduled sidecars (~/.gemini/config/sidecars/*/sidecar.json), linked projects, spawned conversations, and legacy path mismatches.',
+      inputSchema: {},
+      _meta: {
+        ui: { resourceUri: APP_URI },
+      },
+    },
+    async () => {
+      const { projects, conversations } = await projectsService.listProjectsAndConversations({
+        includeArchived: true,
+      });
+      const scheduledTasks = scheduledService.listScheduledTasks(projects, conversations);
+      return {
+        content: [
+          {
+            type: 'text',
+            text: `Detected ${scheduledTasks.length} scheduled task(s).`,
+          },
+        ],
+        structuredContent: {
+          initialTab: 'scheduled',
+          scheduledTasks,
+        },
+      };
+    },
+  );
+
+  registerAppTool(
+    server,
+    'update_scheduled_task',
+    {
+      title: 'Update Scheduled Task (App Only)',
+      description:
+        'Modify a scheduled sidecar cron expression, --reuse-conversation flag, prompt, permissions, enabled state, or linked project.',
+      inputSchema: {
+        sidecarId: z.string(),
+        displayName: z.string().optional(),
+        description: z.string().optional(),
+        enabled: z.boolean().optional(),
+        cronSchedule: z.string().optional(),
+        reuseConversation: z.boolean().optional(),
+        prompt: z.string().optional(),
+        workspaceUris: z.array(z.string()).optional(),
+        accessGrants: z.array(z.string()).optional(),
+        projectId: z.string().nullable().optional(),
+        syncPathsToProject: z.boolean().optional(),
+      },
+      _meta: {
+        ui: { visibility: ['app'] },
+      },
+    },
+    async (args) => {
+      const { projects, conversations } = await projectsService.listProjectsAndConversations({
+        includeArchived: true,
+      });
+      const updatedTask = scheduledService.updateScheduledTask(args, projects, conversations);
+      return {
+        content: [
+          {
+            type: 'text',
+            text: `Updated scheduled task "${updatedTask.displayName}" (${updatedTask.cronSchedule}).`,
+          },
+        ],
+        structuredContent: {
+          initialTab: 'scheduled',
+          updatedTask,
+        },
+      };
+    },
+  );
+
   return {
     server,
     paths,
@@ -1571,5 +1652,6 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
     migratorService,
     backupService,
     folderTreeService,
+    scheduledService,
   };
 }

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Archive,
+  Clock,
   FolderKanban,
   FolderTree,
   HardDrive,
@@ -27,6 +28,7 @@ import type {
   TabId,
   TranscriptPreviewResult,
   TranscriptSearchMatch,
+  UpdateScheduledTaskInput,
   VaultSkillsOverview,
 } from '../shared/types';
 import { APP_VERSION } from '../shared/types';
@@ -42,6 +44,7 @@ import { CleanGarbageModal } from './components/CleanGarbageModal';
 import { FilePreviewModal } from './components/FilePreviewModal';
 import { DashboardTab } from './components/DashboardTab';
 import { ProjectsTab } from './components/ProjectsTab';
+import { ScheduledTab } from './components/ScheduledTab';
 import { VaultTab } from './components/VaultTab';
 import { ArtifactsTab } from './components/ArtifactsTab';
 import { FolderTreesTab } from './components/FolderTreesTab';
@@ -55,6 +58,7 @@ export const App: React.FC = () => {
     conversationId?: string;
     treeScopeKind?: FolderTreeScopeKind;
     treeTargetId?: string;
+    scheduledSidecarId?: string;
   }>({});
   const [busy, setBusy] = useState(false);
   const [showCleanGarbage, setShowCleanGarbage] = useState(false);
@@ -456,6 +460,7 @@ export const App: React.FC = () => {
         conversationId?: string;
         treeScopeKind?: FolderTreeScopeKind;
         treeTargetId?: string;
+        scheduledSidecarId?: string;
       },
     ) => {
       setNavFilter(opts ?? {});
@@ -475,6 +480,9 @@ export const App: React.FC = () => {
           break;
         case 'projects':
           handleNavigate('projects');
+          break;
+        case 'scheduled':
+          handleNavigate('scheduled');
           break;
         case 'vault':
           handleNavigate('vault');
@@ -513,6 +521,7 @@ export const App: React.FC = () => {
       'dashboard',
       'all_conversations',
       'projects',
+      'scheduled',
       'vault',
       'artifacts',
       'trees',
@@ -1148,6 +1157,9 @@ export const App: React.FC = () => {
             onJumpToTree={(scopeKind, targetId) =>
               handleNavigate('trees', { treeScopeKind: scopeKind, treeTargetId: targetId })
             }
+            onJumpToScheduled={(sidecarId) =>
+              handleNavigate('scheduled', { scheduledSidecarId: sidecarId })
+            }
             onSearchTranscripts={async (query, projectId) => {
               const res = await callAppTool<{ matches?: TranscriptSearchMatch[] }>(
                 'app_search_transcripts',
@@ -1346,6 +1358,38 @@ export const App: React.FC = () => {
             onNotify={(kind, text) => setToast({ kind, text })}
           />
         )}
+        {activeTab === 'scheduled' && (
+          <ScheduledTab
+            tasks={payload.scheduledTasks ?? []}
+            projects={payload.projects}
+            conversations={payload.conversations}
+            busy={busy}
+            initialSidecarId={navFilter.scheduledSidecarId}
+            onSaveTask={async (input: UpdateScheduledTaskInput) => {
+              setBusy(true);
+              try {
+                await callAppTool('update_scheduled_task', input as unknown as Record<string, unknown>);
+                setToast({
+                  kind: 'success',
+                  text: `Saved schedule configuration for "${input.displayName || input.sidecarId}".`,
+                });
+                await refreshAll({ tab: 'scheduled' });
+              } catch (err) {
+                setToast({ kind: 'danger', text: (err as Error).message });
+                throw err;
+              } finally {
+                setBusy(false);
+              }
+            }}
+            onJumpToProject={(projectId) => handleNavigate('projects', { projectId })}
+            onJumpToConversation={(projectId, conversationId) =>
+              handleNavigate('projects', { projectId, conversationId })
+            }
+            onRefresh={async () => {
+              await refreshAll({ tab: 'scheduled' });
+            }}
+          />
+        )}
         {activeTab === 'config' && (
           <ConfigTab
             overview={payload.overview}
@@ -1508,7 +1552,9 @@ export const App: React.FC = () => {
         ? 'ALL CONVERSATIONS'
         : activeTab === 'trees'
           ? 'FOLDER TREES'
-          : activeTab.toUpperCase();
+          : activeTab === 'scheduled'
+            ? 'SCHEDULED TASKS'
+            : activeTab.toUpperCase();
 
     return (
       <div className="app-shell theme-amiga amiga-shell">
@@ -1518,6 +1564,7 @@ export const App: React.FC = () => {
             activeTab={activeTab}
             allConversationsSelected={navFilter.projectId === 'ALL'}
             projectCount={payload.overview.projectCount}
+            scheduledCount={payload.scheduledTasks?.length ?? 0}
             garbageCount={garbageCount}
             crtFx={crtFx}
             musicState={musicState}
@@ -1604,6 +1651,12 @@ export const App: React.FC = () => {
             onClick={() => setActiveTab('projects')}
           >
             <FolderKanban size={14} /> Projects
+          </button>
+          <button
+            className={`nav-tab ${activeTab === 'scheduled' ? 'active' : ''}`}
+            onClick={() => setActiveTab('scheduled')}
+          >
+            <Clock size={14} /> Scheduled ({payload.scheduledTasks?.length ?? 0})
           </button>
           <button
             className={`nav-tab ${activeTab === 'vault' ? 'active' : ''}`}

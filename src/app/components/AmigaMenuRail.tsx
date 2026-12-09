@@ -7,6 +7,7 @@ export type AmigaMenuAction =
   | 'dashboard'
   | 'all_conversations'
   | 'projects'
+  | 'scheduled'
   | 'vault'
   | 'artifacts'
   | 'trees'
@@ -27,6 +28,7 @@ interface AmigaMenuRailProps {
   activeTab: TabId;
   allConversationsSelected: boolean;
   projectCount: number;
+  scheduledCount: number;
   garbageCount: number;
   crtFx: boolean;
   musicState?: 'playing' | 'blocked' | 'paused';
@@ -54,6 +56,7 @@ export const AMIGA_NAV_ORDER: AmigaMenuAction[] = [
   'dashboard',
   'all_conversations',
   'projects',
+  'scheduled',
   'vault',
   'artifacts',
   'trees',
@@ -66,6 +69,7 @@ export const AmigaMenuRail: React.FC<AmigaMenuRailProps> = ({
   activeTab,
   allConversationsSelected,
   projectCount,
+  scheduledCount,
   garbageCount,
   crtFx,
   musicState = 'paused',
@@ -99,6 +103,7 @@ export const AmigaMenuRail: React.FC<AmigaMenuRailProps> = ({
     { id: 'dashboard', label: 'Dashboard', group: 0 },
     { id: 'all_conversations', label: 'All Conversations', group: 1 },
     { id: 'projects', label: `Projects (${projectCount})`, group: 1 },
+    { id: 'scheduled', label: `Scheduled (${scheduledCount})`, group: 1 },
     { id: 'vault', label: 'Skill Vault', group: 1 },
     { id: 'artifacts', label: 'Artifacts', group: 1 },
     { id: 'trees', label: 'Folder Trees', group: 1 },
@@ -114,6 +119,7 @@ export const AmigaMenuRail: React.FC<AmigaMenuRailProps> = ({
     if (id === 'dashboard') return activeTab === 'dashboard';
     if (id === 'all_conversations') return activeTab === 'projects' && allConversationsSelected;
     if (id === 'projects') return activeTab === 'projects' && !allConversationsSelected;
+    if (id === 'scheduled') return activeTab === 'scheduled';
     if (id === 'vault') return activeTab === 'vault';
     if (id === 'artifacts') return activeTab === 'artifacts';
     if (id === 'trees') return activeTab === 'trees';
