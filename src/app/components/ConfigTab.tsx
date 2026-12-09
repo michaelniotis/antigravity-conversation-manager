@@ -17,6 +17,7 @@ import type {
   StorageOverview,
 } from '../../shared/types';
 import { formatBytes, GITHUB_URL } from '../utils';
+import { SCROLLER_FONTS, type ScrollerFontId } from '../assets/scrollerBitmapFont';
 import type { XmRepeatMode } from '../audio/xmParser';
 
 interface ConfigTabProps {
@@ -25,6 +26,7 @@ interface ConfigTabProps {
   canSendMessage: boolean;
   viewMode?: 'amiga' | 'original';
   crtFx?: boolean;
+  scrollerFont?: ScrollerFontId;
   musicState?: 'playing' | 'blocked' | 'paused';
   musicVolume?: number;
   repeatMode?: XmRepeatMode;
@@ -35,6 +37,7 @@ interface ConfigTabProps {
   musicTotalOrders?: number;
   onChangeViewMode?: (mode: 'amiga' | 'original') => void;
   onToggleCrtFx?: () => void;
+  onChangeScrollerFont?: (font: ScrollerFontId) => void;
   onToggleMusic?: () => void;
   onSeekOrder?: (delta: number) => void;
   onCycleRepeat?: () => void;
@@ -70,6 +73,7 @@ export const ConfigTab: React.FC<ConfigTabProps> = ({
   canSendMessage,
   viewMode = 'amiga',
   crtFx = true,
+  scrollerFont = 'blue-dither',
   musicState = 'paused',
   musicVolume = 0.65,
   repeatMode = 'song',
@@ -80,6 +84,7 @@ export const ConfigTab: React.FC<ConfigTabProps> = ({
   musicTotalOrders = 64,
   onChangeViewMode,
   onToggleCrtFx,
+  onChangeScrollerFont,
   onToggleMusic,
   onSeekOrder,
   onCycleRepeat,
@@ -195,6 +200,23 @@ export const ConfigTab: React.FC<ConfigTabProps> = ({
               <button className="btn sm" onClick={onToggleCrtFx}>
                 CRT Scanlines: {crtFx ? 'ON' : 'OFF'}
               </button>
+            )}
+            {viewMode === 'amiga' && onChangeScrollerFont && (
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11 }}>
+                Scroller Font
+                <select
+                  aria-label="Config Scroller Font"
+                  value={scrollerFont}
+                  onChange={(e) => onChangeScrollerFont(e.target.value as ScrollerFontId)}
+                  style={{ width: 'auto', minWidth: 165 }}
+                >
+                  {SCROLLER_FONTS.map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {f.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
             )}
             {onToggleMusic && (
               <button className={`btn sm ${musicState === 'playing' ? 'primary' : ''}`} onClick={onToggleMusic}>

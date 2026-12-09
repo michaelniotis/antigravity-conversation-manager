@@ -1,5 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { SCROLLER_FONT_DATA_URL, SCROLLER_GLYPH_MAP } from '../assets/scrollerBitmapFont';
+import {
+  type GlyphMap,
+  SCROLLER_FONTS,
+  type ScrollerFontId,
+} from '../assets/scrollerBitmapFont';
 import { WARRIOR_MEDALLION_DATA_URL } from '../assets/warriorMedallion';
 import { formatBytes } from '../utils';
 
@@ -9,6 +13,8 @@ interface AmigaHeroBannerProps {
   conversationCount: number;
   trackedBytes: number;
   garbageCount: number;
+  scrollerFont?: ScrollerFontId;
+  onChangeScrollerFont?: (font: ScrollerFontId) => void;
 }
 
 const SCROLL_TEXT =
@@ -24,6 +30,8 @@ function drawSineChar(
   alpha: number,
   mirrored: boolean,
   fontImg: HTMLImageElement | null,
+  glyphMap: GlyphMap | undefined,
+  drawSize: number,
 ): void {
   ctx.save();
   ctx.translate(x, y);
@@ -32,10 +40,11 @@ function drawSineChar(
   ctx.scale(flipSpin, 1);
   ctx.globalAlpha = alpha;
 
-  const slot = fontImg ? SCROLLER_GLYPH_MAP[ch.toUpperCase()] : undefined;
+  const slot = fontImg && glyphMap ? glyphMap[ch.toUpperCase()] : undefined;
   if (fontImg && slot) {
+    const half = drawSize / 2;
     ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(fontImg, slot[0] * 32, slot[1] * 32, 32, 32, -20, -20, 40, 40);
+    ctx.drawImage(fontImg, slot[0] * 32, slot[1] * 32, 32, 32, -half, -half, drawSize, drawSize);
     ctx.restore();
     return;
   }
@@ -65,8 +74,12 @@ export const AmigaHeroBanner: React.FC<AmigaHeroBannerProps> = ({
   conversationCount,
   trackedBytes,
   garbageCount,
+  scrollerFont = 'blue-dither',
+  onChangeScrollerFont,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const scrollerFontRef = useRef<ScrollerFontId>(scrollerFont);
+  scrollerFontRef.current = scrollerFont;
   const [wideViewport, setWideViewport] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 720 : true,
   );
@@ -96,12 +109,17 @@ export const AmigaHeroBanner: React.FC<AmigaHeroBannerProps> = ({
     };
     portraitImg.src = WARRIOR_MEDALLION_DATA_URL;
 
-    const fontImg = new Image();
-    let fontReady = false;
-    fontImg.onload = () => {
-      fontReady = true;
-    };
-    fontImg.src = SCROLLER_FONT_DATA_URL;
+    const fontImages = new Map<ScrollerFontId, { img: HTMLImageElement; ready: boolean }>();
+    for (const opt of SCROLLER_FONTS) {
+      if (!opt.dataUrl) continue;
+      const img = new Image();
+      const entry = { img, ready: false };
+      img.onload = () => {
+        entry.ready = true;
+      };
+      img.src = opt.dataUrl;
+      fontImages.set(opt.id, entry);
+    }
 
     const stars = Array.from({ length: 110 }, () => ({
       x: Math.random(),
@@ -157,7 +175,13 @@ export const AmigaHeroBanner: React.FC<AmigaHeroBannerProps> = ({
       ctx.rect(0, 0, scrollerW + 6, h);
       ctx.clip();
 
-      const charStep = 36;
+      const activeFontOpt =
+        SCROLLER_FONTS.find((f) => f.id === scrollerFontRef.current) ?? SCROLLER_FONTS[0];
+      const loadedFont = fontImages.get(activeFontOpt.id);
+      const activeImg = loadedFont?.ready ? loadedFont.img : null;
+      const charStep = activeImg ? activeFontOpt.charStep : 23;
+      const drawSize = activeImg ? activeFontOpt.drawSize : 32;
+      const cullMargin = drawSize + 6;
       const totalWidth = SCROLL_TEXT.length * charStep;
       const mirrorFloor = h * 0.76;
 
@@ -165,7 +189,7 @@ export const AmigaHeroBanner: React.FC<AmigaHeroBannerProps> = ({
         const ch = SCROLL_TEXT[i];
         if (ch === ' ') continue;
         const cx = (((i * charStep - scrollPx) % totalWidth) + totalWidth) % totalWidth - charStep;
-        if (cx < -44 || cx > scrollerW + 44) continue;
+        if (cx < -cullMargin || cx > scrollerW + cullMargin) continue;
 
         const waveArg = cx * 0.0145 + t * 2.7;
         const cy = h * 0.41 + Math.sin(waveArg) * 30;
@@ -174,9 +198,32 @@ export const AmigaHeroBanner: React.FC<AmigaHeroBannerProps> = ({
         const flipScale = 0.78 + 0.22 * Math.abs(spinPhase);
 
         const reflY = mirrorFloor + (mirrorFloor - cy) * 0.36;
-        const activeFont = fontReady ? fontImg : null;
-        drawSineChar(ctx, ch, cx, reflY, -slopeAngle * 0.8, flipScale, 0.28, true, activeFont);
-        drawSineChar(ctx, ch, cx, cy, slopeAngle, flipScale, 1.0, false, activeFont);
+        drawSineChar(
+          ctx,
+          ch,
+          cx,
+          reflY,
+          -slopeAngle * 0.8,
+          flipScale,
+          0.28,
+          true,
+          activeImg,
+          activeFontOpt.glyphMap,
+          drawSize,
+        );
+        drawSineChar(
+          ctx,
+          ch,
+          cx,
+          cy,
+          slopeAngle,
+          flipScale,
+          1.0,
+          false,
+          activeImg,
+          activeFontOpt.glyphMap,
+          drawSize,
+        );
       }
       ctx.restore();
 
@@ -263,9 +310,55 @@ export const AmigaHeroBanner: React.FC<AmigaHeroBannerProps> = ({
   }, [renderCanvas]);
 
   return (
-    <div className="amiga-panel" style={{ overflow: 'hidden' }}>
+    <div className="amiga-panel" style={{ overflow: 'hidden', position: 'relative' }}>
       {renderCanvas ? (
-        <canvas ref={canvasRef} style={{ width: '100%', height: 205, display: 'block' }} />
+        <>
+          <canvas ref={canvasRef} style={{ width: '100%', height: 205, display: 'block' }} />
+          {onChangeScrollerFont && (
+            <label
+              style={{
+                position: 'absolute',
+                left: 8,
+                bottom: 7,
+                zIndex: 2,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+                fontSize: 10,
+                color: '#7ce7ff',
+                background: 'rgba(3, 13, 36, 0.78)',
+                border: '1px solid #14556b',
+                borderRadius: 2,
+                padding: '2px 5px',
+              }}
+            >
+              <span className="amiga-display" style={{ fontSize: 9, letterSpacing: 0.4 }}>
+                FONT:
+              </span>
+              <select
+                aria-label="Scroller Font"
+                value={scrollerFont}
+                onChange={(e) => onChangeScrollerFont(e.target.value as ScrollerFontId)}
+                style={{
+                  background: '#061829',
+                  color: '#fde68a',
+                  border: '1px solid #1e5f7a',
+                  borderRadius: 2,
+                  fontSize: 10,
+                  fontFamily: 'inherit',
+                  padding: '1px 4px',
+                  cursor: 'pointer',
+                }}
+              >
+                {SCROLLER_FONTS.map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+        </>
       ) : (
         <div
           style={{

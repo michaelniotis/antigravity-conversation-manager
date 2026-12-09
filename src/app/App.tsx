@@ -29,7 +29,9 @@ import type {
   TranscriptSearchMatch,
   VaultSkillsOverview,
 } from '../shared/types';
+import { APP_VERSION } from '../shared/types';
 import { extractStructured, GITHUB_URL, openExternalUrl, openFileInAuxPane } from './utils';
+import { SCROLLER_FONTS, type ScrollerFontId } from './assets/scrollerBitmapFont';
 import { AMIGA_TRACKS } from './assets/tracks';
 import { type XmRepeatMode } from './audio/xmParser';
 import { decodeBase64Bytes, parseModuleBytes, XmAudioPlayer } from './audio/xmPlayer';
@@ -112,6 +114,22 @@ export const App: React.FC = () => {
   const playerRef = useRef<XmAudioPlayer | null>(null);
   const [toast, setToast] = useState<{ kind: 'info' | 'success' | 'warning' | 'danger'; text: string } | null>(null);
   const [filePreview, setFilePreview] = useState<FilePreviewResult | null>(null);
+  const [scrollerFont, setScrollerFont] = useState<ScrollerFontId>(() => {
+    try {
+      const saved = window.localStorage.getItem('agy_cm_scroller_font');
+      return SCROLLER_FONTS.some((f) => f.id === saved) ? (saved as ScrollerFontId) : 'blue-dither';
+    } catch {
+      return 'blue-dither';
+    }
+  });
+  const updateScrollerFont = useCallback((font: ScrollerFontId) => {
+    setScrollerFont(font);
+    try {
+      window.localStorage.setItem('agy_cm_scroller_font', font);
+    } catch {
+      // ignore storage failures
+    }
+  }, []);
 
   const createPlayerForTrack = useCallback(
     (trackIdx: number): XmAudioPlayer | null => {
@@ -296,7 +314,7 @@ export const App: React.FC = () => {
   }, []);
 
   const { app, isConnected, error } = useApp({
-    appInfo: { name: 'Conversation Manager', version: '1.0.7' },
+    appInfo: { name: 'Conversation Manager', version: APP_VERSION },
     capabilities: {},
     onAppCreated: (createdApp) => {
       createdApp.ontoolinput = (input) => {
@@ -1335,6 +1353,7 @@ export const App: React.FC = () => {
             canSendMessage={canSendMessage}
             viewMode={viewMode}
             crtFx={crtFx}
+            scrollerFont={scrollerFont}
             musicState={musicState}
             musicVolume={musicVolume}
             repeatMode={repeatMode}
@@ -1345,6 +1364,7 @@ export const App: React.FC = () => {
             musicTotalOrders={musicPos.totalOrders}
             onChangeViewMode={updateViewMode}
             onToggleCrtFx={toggleCrtFx}
+            onChangeScrollerFont={updateScrollerFont}
             onToggleMusic={() => void toggleMusic()}
             onSeekOrder={seekOrder}
             onCycleRepeat={cycleRepeat}
@@ -1527,6 +1547,8 @@ export const App: React.FC = () => {
               conversationCount={payload.overview.conversationCount}
               trackedBytes={payload.overview.totalGeminiTrackedBytes}
               garbageCount={garbageCount}
+              scrollerFont={scrollerFont}
+              onChangeScrollerFont={updateScrollerFont}
             />
             <main className="amiga-panel amiga-workspace">{mainBody}</main>
           </div>

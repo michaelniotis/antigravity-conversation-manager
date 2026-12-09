@@ -1,3 +1,5 @@
+export const APP_VERSION = '1.0.8';
+
 export type TabId = 'dashboard' | 'projects' | 'vault' | 'artifacts' | 'trees' | 'config';
 
 export type FolderTreeScopeKind =

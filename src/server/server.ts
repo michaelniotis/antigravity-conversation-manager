@@ -9,13 +9,14 @@ import {
   RESOURCE_MIME_TYPE,
 } from '@modelcontextprotocol/ext-apps/server';
 import { z } from 'zod';
-import type {
-  CustomDirectoryStatus,
-  DirectoryUsage,
-  OpenManagerPayload,
-  PluginConfig,
-  StorageOverview,
-  TabId,
+import {
+  APP_VERSION,
+  type CustomDirectoryStatus,
+  type DirectoryUsage,
+  type OpenManagerPayload,
+  type PluginConfig,
+  type StorageOverview,
+  type TabId,
 } from '../shared/types.js';
 import {
   getAutoDetectedDirectoryPreset,
@@ -106,7 +107,7 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
 
   const server = new McpServer({
     name: 'conversation-manager',
-    version: '1.0.7',
+    version: APP_VERSION,
   });
 
   async function buildOverview(
