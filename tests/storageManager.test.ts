@@ -1628,6 +1628,7 @@ describe('FolderTreeService (Global Personal, Workspace & Unified Conversation t
   it('builds annotated global, workspace, and conversation folder trees and formats ASCII tree output', async () => {
     const env = createFixtureEnv();
     const svc = new ProjectsConversationsService(env.paths, env.state);
+    svc.createProject({ name: 'FixtureWS', folderPath: env.workspaceRoot });
     const treeSvc = new FolderTreeService(env.paths, env.state, svc);
 
     // 1. Global Personal (~/.gemini) tree with Role Annotations & heavy-dir filtering
@@ -1675,5 +1676,40 @@ describe('FolderTreeService (Global Personal, Workspace & Unified Conversation t
       maxDepth: 3,
     });
     expect(wsTree.roots[0].children?.some((c) => c.name === 'src')).toBe(true);
+  });
+
+  it('reads UTF-8 text preview, detects truncation and binary files, and blocks paths outside managed roots', () => {
+    const env = createFixtureEnv();
+    const svc = new ProjectsConversationsService(env.paths, env.state);
+    svc.createProject({ name: 'FixtureWS', folderPath: env.workspaceRoot });
+    const treeSvc = new FolderTreeService(env.paths, env.state, svc);
+
+    const yamlPath = path.join(env.workspaceRoot, 'config.yaml');
+    fs.writeFileSync(yamlPath, 'mode: local\ntargets:\n  - skills\n', 'utf8');
+    const preview = treeSvc.readFilePreview(yamlPath);
+    expect(preview.isBinary).toBe(false);
+    expect(preview.truncated).toBe(false);
+    expect(preview.totalLines).toBe(4);
+    expect(preview.content).toContain('mode: local');
+
+    // Truncation at maxBytes=1024
+    const bigPath = path.join(env.workspaceRoot, 'big.log');
+    fs.writeFileSync(bigPath, 'A'.repeat(2048), 'utf8');
+    const trunc = treeSvc.readFilePreview(bigPath, 1024);
+    expect(trunc.truncated).toBe(true);
+    expect(trunc.content.length).toBe(1024);
+
+    // Binary file detection
+    const binPath = path.join(env.workspaceRoot, 'data.pb');
+    fs.writeFileSync(binPath, Buffer.from([0x08, 0x00, 0x12, 0x03]));
+    const binPrev = treeSvc.readFilePreview(binPath);
+    expect(binPrev.isBinary).toBe(true);
+    expect(binPrev.content).toBe('');
+
+    // Outside-root guard
+    const outsideDir = makeTempDir('agy-outside-preview-');
+    const outsideFile = path.join(outsideDir, 'secret.txt');
+    fs.writeFileSync(outsideFile, 'nope', 'utf8');
+    expect(() => treeSvc.readFilePreview(outsideFile)).toThrow(/Access denied/i);
   });
 });

@@ -333,3 +333,15 @@ export interface OpenManagerPayload {
   backups: BackupRecord[];
   unregisteredFolders: UnregisteredProjectFolder[];
 }
+
+export interface FilePreviewResult {
+  path: string;
+  name: string;
+  ext: string;
+  bytes: number;
+  modifiedAt: string;
+  isBinary: boolean;
+  truncated: boolean;
+  totalLines: number;
+  content: string;
+}

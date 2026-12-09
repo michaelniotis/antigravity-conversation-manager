@@ -1,12 +1,14 @@
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
+  FilePreviewResult,
   FolderTreeNode,
   FolderTreeResult,
   FolderTreeRoleBadge,
   FolderTreeScopeKind,
 } from '../../shared/types.js';
-import { type GeminiPaths, safeDirSize } from '../paths.js';
+import { type GeminiPaths, isPathInside, safeDirSize } from '../paths.js';
 import type { PluginStateStore } from '../state.js';
 import type { ProjectsConversationsService } from './projectsConversations.js';
 
@@ -503,6 +505,137 @@ export class FolderTreeService {
       totalItems,
       maxDepth,
     };
+  }
+
+  private getAllowedRoots(): string[] {
+    const cfg = this.state.getConfig();
+    const roots = [
+      this.paths.geminiRoot,
+      cfg.vaultRoot,
+      cfg.projectsRoot,
+      cfg.backupRoot,
+      ...cfg.workspaceBookmarks,
+      ...cfg.customDirectories.map((d) => d.path),
+    ];
+    for (const proj of this.projectsService.readProjects().values()) {
+      for (const wp of proj.workspacePaths) {
+        roots.push(wp);
+      }
+    }
+    return Array.from(new Set(roots.filter(Boolean).map((r) => path.resolve(r))));
+  }
+
+  private assertAllowedFile(filePath: string): { resolved: string; stat: fs.Stats } {
+    const raw = filePath.trim();
+    if (!raw) throw new Error('File path is required.');
+    const resolved = path.resolve(raw);
+    const allowed = this.getAllowedRoots();
+    if (!allowed.some((root) => isPathInside(root, resolved))) {
+      throw new Error(`Access denied: path is outside managed Antigravity/project roots (${resolved}).`);
+    }
+    if (!fs.existsSync(resolved)) {
+      throw new Error(`File not found: ${resolved}`);
+    }
+    const stat = fs.statSync(resolved);
+    if (!stat.isFile()) {
+      throw new Error(`Target is not a regular file: ${resolved}`);
+    }
+    return { resolved, stat };
+  }
+
+  readFilePreview(filePath: string, maxBytes = 256 * 1024): FilePreviewResult {
+    const { resolved, stat } = this.assertAllowedFile(filePath);
+    const ext = path.extname(resolved).toLowerCase();
+    const binaryExts = new Set([
+      '.pdf', '.xlsx', '.xls', '.pptx', '.docx', '.zip', '.gz', '.tar', '.7z',
+      '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.bmp', '.mp3', '.wav',
+      '.ogg', '.mp4', '.webm', '.db', '.sqlite', '.pb', '.exe', '.dll', '.woff', '.woff2',
+    ]);
+
+    const cap = Math.max(1024, Math.min(maxBytes, 1024 * 1024));
+    const readLen = Math.min(stat.size, cap);
+    const buf = Buffer.alloc(readLen);
+    if (readLen > 0) {
+      const fd = fs.openSync(resolved, 'r');
+      try {
+        fs.readSync(fd, buf, 0, readLen, 0);
+      } finally {
+        fs.closeSync(fd);
+      }
+    }
+
+    const sampleLen = Math.min(readLen, 8192);
+    let hasNullByte = false;
+    for (let i = 0; i < sampleLen; i++) {
+      if (buf[i] === 0) {
+        hasNullByte = true;
+        break;
+      }
+    }
+
+    const isBinary = binaryExts.has(ext) || hasNullByte;
+    if (isBinary) {
+      return {
+        path: resolved,
+        name: path.basename(resolved),
+        ext,
+        bytes: stat.size,
+        modifiedAt: stat.mtime.toISOString(),
+        isBinary: true,
+        truncated: false,
+        totalLines: 0,
+        content: '',
+      };
+    }
+
+    const content = buf.toString('utf8');
+    const totalLines = content.length === 0 ? 0 : content.split(/\r?\n/).length;
+    return {
+      path: resolved,
+      name: path.basename(resolved),
+      ext,
+      bytes: stat.size,
+      modifiedAt: stat.mtime.toISOString(),
+      isBinary: false,
+      truncated: stat.size > cap,
+      totalLines,
+      content,
+    };
+  }
+
+  openLocalFile(
+    filePath: string,
+    action: 'open' | 'reveal' = 'open',
+  ): Promise<{ ok: boolean; action: 'open' | 'reveal'; path: string }> {
+    const { resolved } = this.assertAllowedFile(filePath);
+    return new Promise((resolve, reject) => {
+      let cmd: string;
+      let args: string[];
+      if (process.platform === 'win32') {
+        if (action === 'reveal') {
+          cmd = 'explorer.exe';
+          args = [`/select,${resolved}`];
+        } else {
+          cmd = 'cmd.exe';
+          args = ['/c', 'start', '', resolved];
+        }
+      } else if (process.platform === 'darwin') {
+        cmd = 'open';
+        args = action === 'reveal' ? ['-R', resolved] : [resolved];
+      } else {
+        cmd = 'xdg-open';
+        args = action === 'reveal' ? [path.dirname(resolved)] : [resolved];
+      }
+
+      execFile(cmd, args, { windowsHide: true }, (err) => {
+        // explorer.exe /select often exits with code 1 even when it succeeds on Windows
+        if (err && !(process.platform === 'win32' && action === 'reveal')) {
+          reject(new Error(`Failed to ${action} file: ${err.message}`));
+          return;
+        }
+        resolve({ ok: true, action, path: resolved });
+      });
+    });
   }
 }
 

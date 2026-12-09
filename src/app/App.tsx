@@ -19,6 +19,7 @@ import type {
   CustomDirectoryEntry,
   DeleteEmptyProjectsResult,
   ExportConversationResult,
+  FilePreviewResult,
   FolderTreeResult,
   FolderTreeScopeKind,
   OpenManagerPayload,
@@ -36,6 +37,7 @@ import { AmigaHeroBanner } from './components/AmigaHeroBanner';
 import { AmigaMenuRail, type AmigaMenuAction } from './components/AmigaMenuRail';
 import { AppLogoIcon } from './components/AppLogoIcon';
 import { CleanGarbageModal } from './components/CleanGarbageModal';
+import { FilePreviewModal } from './components/FilePreviewModal';
 import { DashboardTab } from './components/DashboardTab';
 import { ProjectsTab } from './components/ProjectsTab';
 import { VaultTab } from './components/VaultTab';
@@ -109,6 +111,7 @@ export const App: React.FC = () => {
   const [vuLevels, setVuLevels] = useState<number[]>([]);
   const playerRef = useRef<XmAudioPlayer | null>(null);
   const [toast, setToast] = useState<{ kind: 'info' | 'success' | 'warning' | 'danger'; text: string } | null>(null);
+  const [filePreview, setFilePreview] = useState<FilePreviewResult | null>(null);
 
   const createPlayerForTrack = useCallback(
     (trackIdx: number): XmAudioPlayer | null => {
@@ -350,6 +353,31 @@ export const App: React.FC = () => {
       return extractStructured<T>(res);
     },
     [app],
+  );
+
+  const handleOpenFile = useCallback(
+    async (filePath: string, opts?: { silentOnError?: boolean }): Promise<void> => {
+      const res = await openFileInAuxPane(app, filePath);
+      if (res.ok) return;
+      try {
+        const prev = await callAppTool<{ preview?: FilePreviewResult }>('read_file_preview', {
+          path: filePath,
+        });
+        if (prev?.preview) {
+          setFilePreview(prev.preview);
+          return;
+        }
+      } catch (err) {
+        if (!opts?.silentOnError) {
+          setToast({ kind: 'danger', text: (err as Error).message });
+        }
+        return;
+      }
+      if (!opts?.silentOnError) {
+        setToast({ kind: 'info', text: `${res.message} Path: ${filePath}` });
+      }
+    },
+    [app, callAppTool],
   );
 
   const refreshAll = useCallback(
@@ -1130,6 +1158,9 @@ export const App: React.FC = () => {
                   // clipboard optional in webview sandbox
                 }
                 const opened = await openFileInAuxPane(app, exp.outputPath);
+                if (!opened.ok) {
+                  await handleOpenFile(exp.outputPath, { silentOnError: true });
+                }
                 setToast({
                   kind: 'success',
                   text: `Exported ${exp.stepCount} transcript step(s) to ${exp.outputPath}${opened.ok ? ' (opened in editor)' : ''}.`,
@@ -1140,12 +1171,7 @@ export const App: React.FC = () => {
                 setBusy(false);
               }
             }}
-            onOpenFile={async (filePath) => {
-              const res = await openFileInAuxPane(app, filePath);
-              if (!res.ok) {
-                setToast({ kind: 'info', text: `${res.message} Path: ${filePath}` });
-              }
-            }}
+            onOpenFile={(filePath) => handleOpenFile(filePath)}
           />
         )}
 
@@ -1226,12 +1252,7 @@ export const App: React.FC = () => {
                 setBusy(false);
               }
             }}
-            onOpenSkillFile={async (filePath) => {
-              const res = await openFileInAuxPane(app, filePath);
-              if (!res.ok) {
-                setToast({ kind: 'info', text: `${res.message} Path: ${filePath}` });
-              }
-            }}
+            onOpenSkillFile={(filePath) => handleOpenFile(filePath)}
           />
         )}
 
@@ -1283,12 +1304,7 @@ export const App: React.FC = () => {
                 setBusy(false);
               }
             }}
-            onOpenFile={async (filePath) => {
-              const res = await openFileInAuxPane(app, filePath);
-              if (!res.ok) {
-                setToast({ kind: 'info', text: `${res.message} Path: ${filePath}` });
-              }
-            }}
+            onOpenFile={(filePath) => handleOpenFile(filePath)}
             onScanScoped={loadScopedArtifacts}
           />
         )}
@@ -1308,12 +1324,7 @@ export const App: React.FC = () => {
               if (!res?.tree) throw new Error('Empty folder tree result.');
               return res.tree;
             }}
-            onOpenFile={async (filePath) => {
-              const res = await openFileInAuxPane(app, filePath);
-              if (!res.ok) {
-                setToast({ kind: 'info', text: `${res.message} Path: ${filePath}` });
-              }
-            }}
+            onOpenFile={(filePath) => handleOpenFile(filePath)}
             onNotify={(kind, text) => setToast({ kind, text })}
           />
         )}
@@ -1453,6 +1464,24 @@ export const App: React.FC = () => {
     />
   );
 
+  const filePreviewModalEl = filePreview && (
+    <FilePreviewModal
+      preview={filePreview}
+      onClose={() => setFilePreview(null)}
+      onOpenExternal={async (filePath, action) => {
+        try {
+          await callAppTool('open_local_file', { path: filePath, action });
+          setToast({
+            kind: 'success',
+            text: `${action === 'reveal' ? 'Revealed in Explorer' : 'Opened'}: ${filePath}`,
+          });
+        } catch (err) {
+          setToast({ kind: 'danger', text: (err as Error).message });
+        }
+      }}
+    />
+  );
+
   if (viewMode === 'amiga') {
     const activeLabel =
       activeTab === 'projects' && navFilter.projectId === 'ALL'
@@ -1525,6 +1554,7 @@ export const App: React.FC = () => {
           </a>
         </footer>
         {cleanModalEl}
+        {filePreviewModalEl}
       </div>
     );
   }
@@ -1619,6 +1649,7 @@ export const App: React.FC = () => {
 
       <main className="main-content">{mainBody}</main>
       {cleanModalEl}
+      {filePreviewModalEl}
     </div>
   );
 };

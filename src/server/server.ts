@@ -1504,6 +1504,62 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
     },
   );
 
+  registerAppTool(
+    server,
+    'read_file_preview',
+    {
+      title: 'Read File Preview (App Only)',
+      description: 'Reads a bounded UTF-8 text preview or binary metadata for a file inside managed Antigravity or project roots.',
+      inputSchema: {
+        path: z.string(),
+        maxBytes: z.number().int().min(1024).max(1024 * 1024).optional(),
+      },
+      _meta: {
+        ui: { visibility: ['app'] },
+      },
+    },
+    async (args) => {
+      const preview = folderTreeService.readFilePreview(args.path, args.maxBytes);
+      return {
+        content: [
+          {
+            type: 'text',
+            text: `Preview ${preview.name} (${formatBytes(preview.bytes)})`,
+          },
+        ],
+        structuredContent: { preview },
+      };
+    },
+  );
+
+  registerAppTool(
+    server,
+    'open_local_file',
+    {
+      title: 'Open or Reveal Local File (App Only)',
+      description: 'Opens a file in the OS default application or reveals it in the system file explorer.',
+      inputSchema: {
+        path: z.string(),
+        action: z.enum(['open', 'reveal']).optional(),
+      },
+      _meta: {
+        ui: { visibility: ['app'] },
+      },
+    },
+    async (args) => {
+      const res = await folderTreeService.openLocalFile(args.path, args.action ?? 'open');
+      return {
+        content: [
+          {
+            type: 'text',
+            text: `${res.action === 'reveal' ? 'Revealed' : 'Opened'} ${res.path}`,
+          },
+        ],
+        structuredContent: res,
+      };
+    },
+  );
+
   return {
     server,
     paths,
