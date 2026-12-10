@@ -6,8 +6,46 @@ import type {
   BackupRecord,
   CustomDirectoryEntry,
   CustomDirectoryRole,
+  ModelPricingRate,
   PluginConfig,
 } from '../shared/types.js';
+
+export const DEFAULT_RULES_BUDGET = 20000;
+export const DEFAULT_CUSTOMIZATIONS_BUDGET = 20000;
+export const DEFAULT_MODEL_PRICING_RATES: ModelPricingRate[] = [
+  { pattern: 'flash', inputPerMillionUsd: 0.15, outputPerMillionUsd: 0.6, thinkingPerMillionUsd: 0.6 },
+  { pattern: 'hydrogen', inputPerMillionUsd: 0.5, outputPerMillionUsd: 2.0, thinkingPerMillionUsd: 2.0 },
+  { pattern: 'pro', inputPerMillionUsd: 1.25, outputPerMillionUsd: 5.0, thinkingPerMillionUsd: 5.0 },
+  { pattern: '*', inputPerMillionUsd: 0.3, outputPerMillionUsd: 1.2, thinkingPerMillionUsd: 1.2 },
+];
+
+function sanitizePositiveInt(val: unknown, fallback: number): number {
+  const n = typeof val === 'number' ? Math.round(val) : Number.NaN;
+  return Number.isFinite(n) && n >= 1000 && n <= 10_000_000 ? n : fallback;
+}
+
+function sanitizePricingRates(raw: unknown): ModelPricingRate[] {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return DEFAULT_MODEL_PRICING_RATES.map((r) => ({ ...r }));
+  }
+  const out: ModelPricingRate[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Partial<ModelPricingRate>;
+    const pattern = typeof rec.pattern === 'string' ? rec.pattern.trim() : '';
+    const inp = Number(rec.inputPerMillionUsd);
+    const outRate = Number(rec.outputPerMillionUsd);
+    const thinkRate = rec.thinkingPerMillionUsd !== undefined ? Number(rec.thinkingPerMillionUsd) : outRate;
+    if (!pattern || !Number.isFinite(inp) || inp < 0 || !Number.isFinite(outRate) || outRate < 0) continue;
+    out.push({
+      pattern,
+      inputPerMillionUsd: inp,
+      outputPerMillionUsd: outRate,
+      thinkingPerMillionUsd: Number.isFinite(thinkRate) && thinkRate >= 0 ? thinkRate : outRate,
+    });
+  }
+  return out.length > 0 ? out : DEFAULT_MODEL_PRICING_RATES.map((r) => ({ ...r }));
+}
 import { getDefaultBackupRoot, getDefaultProjectsRoot, getDefaultVaultRoot } from './paths.js';
 
 const VALID_CUSTOM_ROLES = new Set<CustomDirectoryRole>([
@@ -143,6 +181,12 @@ export class PluginStateStore {
           ? stored.writeArchivedMarkers
           : defaults.writeArchivedMarkers,
       customDirectories: sanitizeCustomDirectories(stored.customDirectories),
+      tokenRulesBudget: sanitizePositiveInt(stored.tokenRulesBudget, DEFAULT_RULES_BUDGET),
+      tokenCustomizationsBudget: sanitizePositiveInt(
+        stored.tokenCustomizationsBudget,
+        DEFAULT_CUSTOMIZATIONS_BUDGET,
+      ),
+      modelPricingRates: sanitizePricingRates(stored.modelPricingRates),
     };
   }
 
@@ -179,6 +223,21 @@ export class PluginStateStore {
         patch.customDirectories !== undefined
           ? sanitizeCustomDirectories(patch.customDirectories)
           : current.customDirectories,
+      tokenRulesBudget:
+        patch.tokenRulesBudget !== undefined
+          ? sanitizePositiveInt(patch.tokenRulesBudget, current.tokenRulesBudget ?? DEFAULT_RULES_BUDGET)
+          : current.tokenRulesBudget ?? DEFAULT_RULES_BUDGET,
+      tokenCustomizationsBudget:
+        patch.tokenCustomizationsBudget !== undefined
+          ? sanitizePositiveInt(
+              patch.tokenCustomizationsBudget,
+              current.tokenCustomizationsBudget ?? DEFAULT_CUSTOMIZATIONS_BUDGET,
+            )
+          : current.tokenCustomizationsBudget ?? DEFAULT_CUSTOMIZATIONS_BUDGET,
+      modelPricingRates:
+        patch.modelPricingRates !== undefined
+          ? sanitizePricingRates(patch.modelPricingRates)
+          : current.modelPricingRates ?? DEFAULT_MODEL_PRICING_RATES,
     };
     writeJsonAtomic(this.configPath, next);
     return next;

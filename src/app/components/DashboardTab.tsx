@@ -1,8 +1,10 @@
 import React from 'react';
 import {
   Archive,
+  Coins,
   Database,
   FolderGit2,
+  Gauge,
   HardDrive,
   Link2,
   Settings,
@@ -10,11 +12,18 @@ import {
   ArrowRight,
   Sparkles,
 } from 'lucide-react';
-import { APP_VERSION, type ConversationEntry, type StorageOverview, type TabId } from '../../shared/types';
+import {
+  APP_VERSION,
+  type ConversationEntry,
+  type StorageOverview,
+  type TabId,
+  type TokenMetricsOverview,
+} from '../../shared/types';
 import { formatBytes, formatTimeAgo, GITHUB_URL } from '../utils';
 
 interface DashboardTabProps {
   overview: StorageOverview;
+  tokenOverview?: TokenMetricsOverview;
   canSendMessage?: boolean;
   viewMode?: 'amiga' | 'original';
   onOpenLink?: (url: string) => void;
@@ -24,6 +33,7 @@ interface DashboardTabProps {
 
 export const DashboardTab: React.FC<DashboardTabProps> = ({
   overview,
+  tokenOverview,
   canSendMessage,
   viewMode = 'original',
   onOpenLink,
@@ -149,6 +159,56 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
             <span className="mono">{overview.config.backupRoot}</span>
           </div>
         </div>
+
+        {tokenOverview && (
+          <button
+            type="button"
+            className="card"
+            style={{ textAlign: 'left', cursor: 'pointer', color: 'inherit' }}
+            onClick={() => onNavigate('tokens')}
+          >
+            <div className="card-header">
+              <span>Token Telemetry</span>
+              <Coins size={15} />
+            </div>
+            <div className="stat-value tabular">
+              ${tokenOverview.totalEstimatedUsd.toFixed(2)} est.
+            </div>
+            <div className="stat-label tabular">
+              {(tokenOverview.totalPromptTokens / 1_000_000).toFixed(1)}M prompt &middot;{' '}
+              {((tokenOverview.totalOutputTokens + tokenOverview.totalThinkingTokens) / 1_000_000).toFixed(2)}M gen &middot;{' '}
+              {tokenOverview.totalLlmCalls.toLocaleString()} turns
+            </div>
+          </button>
+        )}
+
+        {tokenOverview && (
+          <button
+            type="button"
+            className="card"
+            style={{ textAlign: 'left', cursor: 'pointer', color: 'inherit' }}
+            onClick={() => onNavigate('tokens')}
+          >
+            <div className="card-header">
+              <span>Customization Budget</span>
+              <Gauge size={15} />
+            </div>
+            <div className="stat-value tabular">
+              {Math.round(
+                (tokenOverview.customizationBudget.otherTotalTokens /
+                  Math.max(1, tokenOverview.customizationBudget.otherLimit)) *
+                  100,
+              )}
+              % Custom
+            </div>
+            <div className="stat-label tabular">
+              Rules: {tokenOverview.customizationBudget.rulesTokens.toLocaleString()}/
+              {tokenOverview.customizationBudget.rulesLimit.toLocaleString()} &middot; Other:{' '}
+              {tokenOverview.customizationBudget.otherTotalTokens.toLocaleString()}/
+              {tokenOverview.customizationBudget.otherLimit.toLocaleString()}
+            </div>
+          </button>
+        )}
       </div>
 
       <div className="split-2 split-equal">

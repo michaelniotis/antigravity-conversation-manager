@@ -1,6 +1,36 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { XmRepeatMode } from '../audio/xmParser';
 
+const EQ_BAND_COUNT = 21;
+const EQ_SEG_COUNT = 14;
+
+const EQ_COLOR_STOPS: Array<{ t: number; rgb: [number, number, number] }> = [
+  { t: 0.0, rgb: [0, 232, 255] }, // Bottom: electric cyan
+  { t: 0.36, rgb: [45, 130, 255] }, // Lower-mid: cobalt blue
+  { t: 0.68, rgb: [152, 74, 224] }, // Upper-mid: violet
+  { t: 1.0, rgb: [255, 0, 128] }, // Peak: hot magenta/pink
+];
+
+function computeLedSegmentColor(rowFromBottom: number, totalRows: number): string {
+  const t = totalRows > 1 ? rowFromBottom / (totalRows - 1) : 0;
+  for (let i = 0; i < EQ_COLOR_STOPS.length - 1; i++) {
+    const a = EQ_COLOR_STOPS[i];
+    const b = EQ_COLOR_STOPS[i + 1];
+    if (t >= a.t && t <= b.t) {
+      const f = (t - a.t) / Math.max(1e-6, b.t - a.t);
+      const r = Math.round(a.rgb[0] + (b.rgb[0] - a.rgb[0]) * f);
+      const g = Math.round(a.rgb[1] + (b.rgb[1] - a.rgb[1]) * f);
+      const bl = Math.round(a.rgb[2] + (b.rgb[2] - a.rgb[2]) * f);
+      return `rgb(${r},${g},${bl})`;
+    }
+  }
+  return '#ff0080';
+}
+
+const EQ_ROW_COLORS: string[] = Array.from({ length: EQ_SEG_COUNT }, (_, row) =>
+  computeLedSegmentColor(row, EQ_SEG_COUNT),
+);
+
 interface AmigaCassetteDeckProps {
   musicState: 'playing' | 'blocked' | 'paused';
   musicVolume: number;
@@ -282,36 +312,44 @@ export const AmigaCassetteDeck: React.FC<AmigaCassetteDeckProps> = ({
         </button>
       </div>
 
-      {/* 10-Channel Copper VU Meter */}
-      <div
-        aria-label="XM 10-channel level meter"
+      {/* 21-Band Segmented Cyan-to-Magenta LED Equalizer */}
+      <svg
+        viewBox="0 0 212 56"
+        aria-label="21-band segmented LED audio equalizer"
         style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(10, 1fr)',
-          gap: 2,
-          height: 14,
-          alignItems: 'end',
-          padding: '2px 3px',
-          background: '#020810',
+          width: '100%',
+          height: 52,
+          display: 'block',
+          background: '#000000',
           border: '1px solid #14556b',
+          borderRadius: 2,
         }}
       >
-        {Array.from({ length: 10 }, (_, idx) => {
-          const lvl =
+        <rect x="0" y="0" width="212" height="56" fill="#000000" />
+        {Array.from({ length: EQ_BAND_COUNT }, (_, col) => {
+          const rawLevel =
             musicState === 'playing'
-              ? Math.max(0.08, Math.min(1, channelLevels[idx] ?? 0.08))
-              : 0.08;
-          return (
-            <div
-              key={idx}
-              style={{
-                height: `${Math.round(lvl * 100)}%`,
-                background: lvl > 0.72 ? '#f59e0b' : '#22b8cf',
-              }}
-            />
-          );
+              ? Math.max(0.05, Math.min(1, channelLevels[col] ?? 0.05))
+              : 0.05;
+          const litSegments =
+            musicState === 'playing' ? Math.max(1, Math.round(rawLevel * EQ_SEG_COUNT)) : 1;
+          const x = 4 + col * 9.76;
+          return Array.from({ length: litSegments }, (__, seg) => {
+            const y = 51.5 - seg * 3.4 - 2.1;
+            return (
+              <rect
+                key={`${col}-${seg}`}
+                x={x.toFixed(2)}
+                y={y.toFixed(2)}
+                width="7.2"
+                height="2.1"
+                rx="0.4"
+                fill={EQ_ROW_COLORS[seg]}
+              />
+            );
+          });
         })}
-      </div>
+      </svg>
 
       {/* Volume Slider */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>

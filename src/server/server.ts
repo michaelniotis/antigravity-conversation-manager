@@ -34,6 +34,7 @@ import { ProjectMigratorService } from './services/projectMigrator.js';
 import { BackupManagerService } from './services/backupManager.js';
 import { FolderTreeService } from './services/folderTree.js';
 import { ScheduledTasksService } from './services/scheduledTasks.js';
+import { TokenMetricsService } from './services/tokenMetrics.js';
 
 export const APP_URI = 'ui://conversation-manager/app.html';
 
@@ -106,6 +107,7 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
   const backupService = new BackupManagerService(paths, state, projectsService);
   const folderTreeService = new FolderTreeService(paths, state, projectsService);
   const scheduledService = new ScheduledTasksService(paths);
+  const tokenMetricsService = new TokenMetricsService(paths, state);
 
   const server = new McpServer({
     name: 'conversation-manager',
@@ -221,6 +223,10 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
     });
     const scheduledTasks = scheduledService.listScheduledTasks(projects, conversations);
     scheduledService.annotateProjectsAndConversations(projects, conversations, scheduledTasks);
+    const tokenOverview = tokenMetricsService.getOverview(projects, conversations, {
+      workspacePath: params?.workspacePath,
+    });
+    tokenMetricsService.annotateProjectsAndConversations(projects, conversations, tokenOverview);
     const vaultOverview = await vaultService.getOverview(params?.workspacePath);
     const backups = backupService.getBackupsWithStatus();
     const overview = await buildOverview(projects.length, conversations, {
@@ -251,6 +257,7 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
       backups,
       unregisteredFolders,
       scheduledTasks,
+      tokenOverview,
     };
   }
 
@@ -295,7 +302,9 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
       description:
         'Open the Conversation Manager Dashboard (projects/conversations, Skill Vault junctions, and brain artifact organizer).',
       inputSchema: {
-        tab: z.enum(['dashboard', 'projects', 'vault', 'artifacts', 'trees', 'scheduled', 'config']).optional(),
+        tab: z
+          .enum(['dashboard', 'projects', 'tokens', 'vault', 'artifacts', 'trees', 'scheduled', 'config'])
+          .optional(),
         projectId: z.string().optional(),
         conversationId: z.string().optional(),
         workspacePath: z.string().optional(),
@@ -836,7 +845,9 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
       title: 'Refresh Conversation Manager State',
       description: 'App-only full refresh of Dashboard, Projects, Vault, and Artifacts.',
       inputSchema: {
-        tab: z.enum(['dashboard', 'projects', 'vault', 'artifacts', 'trees', 'scheduled', 'config']).optional(),
+        tab: z
+          .enum(['dashboard', 'projects', 'tokens', 'vault', 'artifacts', 'trees', 'scheduled', 'config'])
+          .optional(),
         projectId: z.string().optional(),
         conversationId: z.string().optional(),
         workspacePath: z.string().optional(),
@@ -1146,6 +1157,18 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
         ensureDirPath: z.string().optional(),
         lsAddress: z.string().optional(),
         lsCsrfToken: z.string().optional(),
+        tokenRulesBudget: z.number().int().min(1000).max(10_000_000).optional(),
+        tokenCustomizationsBudget: z.number().int().min(1000).max(10_000_000).optional(),
+        modelPricingRates: z
+          .array(
+            z.object({
+              pattern: z.string(),
+              inputPerMillionUsd: z.number().min(0),
+              outputPerMillionUsd: z.number().min(0),
+              thinkingPerMillionUsd: z.number().min(0).optional(),
+            }),
+          )
+          .optional(),
       },
       _meta: {
         ui: { visibility: ['app'] },
@@ -1209,6 +1232,9 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
         workspaceBookmarks: args.workspaceBookmarks,
         writeArchivedMarkers: args.writeArchivedMarkers,
         customDirectories: args.customDirectories,
+        tokenRulesBudget: args.tokenRulesBudget,
+        tokenCustomizationsBudget: args.tokenCustomizationsBudget,
+        modelPricingRates: args.modelPricingRates,
       });
       syncPathsFromConfig(config);
       return {
@@ -1642,6 +1668,123 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
     },
   );
 
+  registerAppTool(
+    server,
+    'get_token_metrics',
+    {
+      title: 'Inspect Token Usage & Customization Budgets',
+      description:
+        'Compute cached per-conversation/project LLM token usage, context compactions, model mix, tool errors, and customization budget consumption (Rules, Skills, Subagents, MCP Tools).',
+      inputSchema: {
+        workspacePath: z.string().nullable().optional(),
+        forceRescan: z.boolean().optional(),
+      },
+      _meta: {
+        ui: { resourceUri: APP_URI },
+      },
+    },
+    async (args) => {
+      const { projects, conversations } = await projectsService.listProjectsAndConversations({
+        includeArchived: true,
+      });
+      const tokenOverview = tokenMetricsService.getOverview(projects, conversations, {
+        workspacePath: args.workspacePath ?? undefined,
+        forceRescan: args.forceRescan,
+      });
+      return {
+        content: [
+          {
+            type: 'text',
+            text: `Scanned ${tokenOverview.conversations.length} conversation DBs (${tokenOverview.totalPromptTokens.toLocaleString()} prompt tokens, ${tokenOverview.totalOutputTokens.toLocaleString()} output, ${tokenOverview.totalThinkingTokens.toLocaleString()} thinking, ~$${tokenOverview.totalEstimatedUsd.toFixed(2)} est.). Customization overhead: Rules ${tokenOverview.customizationBudget.rulesTokens}/${tokenOverview.customizationBudget.rulesLimit}, Other ${tokenOverview.customizationBudget.otherTotalTokens}/${tokenOverview.customizationBudget.otherLimit}.`,
+          },
+        ],
+        structuredContent: {
+          initialTab: 'tokens',
+          tokenOverview,
+        },
+      };
+    },
+  );
+
+  registerAppTool(
+    server,
+    'toggle_plugin_enabled',
+    {
+      title: 'Enable/Disable Installed Plugin (App Only)',
+      description: 'Safely enables or disables a plugin in ~/.gemini/config/config.json with automatic backup.',
+      inputSchema: {
+        pluginId: z.string(),
+        enabled: z.boolean(),
+        workspacePath: z.string().nullable().optional(),
+      },
+      _meta: {
+        ui: { visibility: ['app'] },
+      },
+    },
+    async (args) => {
+      const toggled = tokenMetricsService.setPluginEnabled(args.pluginId, args.enabled);
+      const { projects, conversations } = await projectsService.listProjectsAndConversations({
+        includeArchived: true,
+      });
+      const tokenOverview = tokenMetricsService.getOverview(projects, conversations, {
+        workspacePath: args.workspacePath ?? undefined,
+      });
+      return {
+        content: [
+          {
+            type: 'text',
+            text: `Plugin "${toggled.pluginId}" is now ${toggled.enabled ? 'enabled' : 'disabled'}.`,
+          },
+        ],
+        structuredContent: {
+          ...toggled,
+          tokenOverview,
+        },
+      };
+    },
+  );
+
+  registerAppTool(
+    server,
+    'export_token_metrics',
+    {
+      title: 'Export Token Metrics Report (App Only)',
+      description: 'Exports conversation and project token metrics as CSV or JSON and optionally saves a copy to <vaultRoot>/exports.',
+      inputSchema: {
+        format: z.enum(['csv', 'json']).optional(),
+        workspacePath: z.string().nullable().optional(),
+        saveToVault: z.boolean().optional(),
+      },
+      _meta: {
+        ui: { visibility: ['app'] },
+      },
+    },
+    async (args) => {
+      const { projects, conversations } = await projectsService.listProjectsAndConversations({
+        includeArchived: true,
+      });
+      const tokenOverview = tokenMetricsService.getOverview(projects, conversations, {
+        workspacePath: args.workspacePath ?? undefined,
+      });
+      const result = tokenMetricsService.exportReport(
+        tokenOverview,
+        args.format ?? 'csv',
+        args.saveToVault ?? true,
+      );
+      return {
+        content: [
+          {
+            type: 'text',
+            text: result.savedPath
+              ? `Exported ${result.format.toUpperCase()} report to ${result.savedPath}`
+              : `Generated ${result.format.toUpperCase()} token report`,
+          },
+        ],
+        structuredContent: result,
+      };
+    },
+  );
+
   return {
     server,
     paths,
@@ -1653,5 +1796,6 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
     backupService,
     folderTreeService,
     scheduledService,
+    tokenMetricsService,
   };
 }

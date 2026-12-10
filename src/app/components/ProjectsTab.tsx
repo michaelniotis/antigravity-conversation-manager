@@ -682,6 +682,15 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                       <Trash2 size={11} />
                     </button>
                   )}
+                  {p.tokenMetrics && (
+                    <span
+                      className="stat-label tabular"
+                      title={`Prompt: ${p.tokenMetrics.promptTokens.toLocaleString()} | Est: $${p.tokenMetrics.estimatedUsd.toFixed(2)}`}
+                    >
+                      {(p.tokenMetrics.promptTokens / 1_000_000).toFixed(1)}M &middot; $
+                      {p.tokenMetrics.estimatedUsd.toFixed(2)}
+                    </span>
+                  )}
                   <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2 }}>
                     <span className="badge tabular">{p.conversationCount}</span>
                     <span className="stat-label tabular">{formatBytes(p.totalBytes)}</span>
@@ -748,6 +757,15 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                       <Clock size={10} /> Scheduled
                       {selectedProject.scheduledCron ? `: ${selectedProject.scheduledCron}` : ''}
                       {selectedProject.scheduledEnabled === false ? ' (Paused)' : ''}
+                    </span>
+                  )}
+                  {selectedProject.tokenMetrics && (
+                    <span
+                      className="badge success tabular"
+                      title={`Prompt: ${selectedProject.tokenMetrics.promptTokens.toLocaleString()} | Out: ${selectedProject.tokenMetrics.outputTokens.toLocaleString()} | Think: ${selectedProject.tokenMetrics.thinkingTokens.toLocaleString()} | Peak Ctx: ${selectedProject.tokenMetrics.peakContextTokens.toLocaleString()}`}
+                    >
+                      {(selectedProject.tokenMetrics.promptTokens / 1_000_000).toFixed(1)}M tok &middot; $
+                      {selectedProject.tokenMetrics.estimatedUsd.toFixed(2)}
                     </span>
                   )}
                 </div>
@@ -1125,6 +1143,17 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                           title={`Spawned by scheduled task ${c.scheduledSidecarId}${c.scheduledCron ? ` (${c.scheduledCron})` : ''}`}
                         >
                           <Clock size={10} /> Scheduled Run
+                        </span>
+                      )}
+                      {c.tokenMetrics && (
+                        <span
+                          className="badge tabular"
+                          title={`Model: ${c.tokenMetrics.primaryModel || 'unknown'} | Prompt: ${c.tokenMetrics.promptTokens.toLocaleString()} | Gen: ${(c.tokenMetrics.outputTokens + c.tokenMetrics.thinkingTokens).toLocaleString()} | Peak: ${c.tokenMetrics.peakContextTokens.toLocaleString()} (${c.tokenMetrics.compactions} compactions)`}
+                        >
+                          {c.tokenMetrics.promptTokens >= 1_000_000
+                            ? `${(c.tokenMetrics.promptTokens / 1_000_000).toFixed(1)}M`
+                            : `${(c.tokenMetrics.promptTokens / 1_000).toFixed(0)}K`}{' '}
+                          tok &middot; ${c.tokenMetrics.estimatedUsd.toFixed(2)}
                         </span>
                       )}
                       {c.isGhost && (

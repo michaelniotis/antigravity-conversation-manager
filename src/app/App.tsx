@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Archive,
   Clock,
+  Coins,
   FolderKanban,
   FolderTree,
   HardDrive,
@@ -26,6 +27,7 @@ import type {
   OpenManagerPayload,
   ProjectSummary,
   TabId,
+  TokenMetricsOverview,
   TranscriptPreviewResult,
   TranscriptSearchMatch,
   UpdateScheduledTaskInput,
@@ -45,6 +47,7 @@ import { FilePreviewModal } from './components/FilePreviewModal';
 import { DashboardTab } from './components/DashboardTab';
 import { ProjectsTab } from './components/ProjectsTab';
 import { ScheduledTab } from './components/ScheduledTab';
+import { TokensTab } from './components/TokensTab';
 import { VaultTab } from './components/VaultTab';
 import { ArtifactsTab } from './components/ArtifactsTab';
 import { FolderTreesTab } from './components/FolderTreesTab';
@@ -277,7 +280,7 @@ export const App: React.FC = () => {
     if (musicState !== 'playing') return;
     const timer = window.setInterval(() => {
       if (playerRef.current) {
-        setVuLevels(playerRef.current.getChannelLevels());
+        setVuLevels(playerRef.current.getSpectrumBands(21));
         const info = playerRef.current.getPositionInfo();
         setMusicPos((prev) =>
           prev.order === info.order && prev.totalOrders === info.totalOrders
@@ -285,7 +288,7 @@ export const App: React.FC = () => {
             : { order: info.order, totalOrders: info.totalOrders },
         );
       }
-    }, 65);
+    }, 50);
     return () => window.clearInterval(timer);
   }, [musicState]);
 
@@ -481,6 +484,9 @@ export const App: React.FC = () => {
         case 'projects':
           handleNavigate('projects');
           break;
+        case 'tokens':
+          handleNavigate('tokens');
+          break;
         case 'scheduled':
           handleNavigate('scheduled');
           break;
@@ -521,6 +527,7 @@ export const App: React.FC = () => {
       'dashboard',
       'all_conversations',
       'projects',
+      'tokens',
       'scheduled',
       'vault',
       'artifacts',
@@ -642,6 +649,7 @@ export const App: React.FC = () => {
       {activeTab === 'dashboard' && (
         <DashboardTab
           overview={payload.overview}
+          tokenOverview={payload.tokenOverview}
           canSendMessage={canSendMessage}
           viewMode={viewMode}
           onOpenLink={(url) => void openExternalUrl(app, url)}
@@ -1358,6 +1366,127 @@ export const App: React.FC = () => {
             onNotify={(kind, text) => setToast({ kind, text })}
           />
         )}
+        {activeTab === 'tokens' && (
+          <TokensTab
+            tokenOverview={payload.tokenOverview}
+            projects={payload.projects}
+            config={payload.overview.config}
+            busy={busy}
+            onRescan={async (workspacePath) => {
+              setBusy(true);
+              try {
+                const res = await callAppTool<{ tokenOverview?: TokenMetricsOverview }>(
+                  'get_token_metrics',
+                  { workspacePath, forceRescan: true },
+                );
+                if (res?.tokenOverview) {
+                  setPayload((prev) =>
+                    prev ? { ...prev, tokenOverview: res.tokenOverview } : prev,
+                  );
+                }
+                setToast({
+                  kind: 'success',
+                  text: `Rescanned ${res?.tokenOverview?.conversations.length ?? 0} conversation DB(s) (${res?.tokenOverview?.scanDurationMs ?? 0}ms).`,
+                });
+              } catch (err) {
+                setToast({ kind: 'danger', text: (err as Error).message });
+              } finally {
+                setBusy(false);
+              }
+            }}
+            onChangeWorkspaceScope={async (workspacePath) => {
+              setBusy(true);
+              try {
+                const res = await callAppTool<{ tokenOverview?: TokenMetricsOverview }>(
+                  'get_token_metrics',
+                  { workspacePath, forceRescan: false },
+                );
+                if (res?.tokenOverview) {
+                  setPayload((prev) =>
+                    prev ? { ...prev, tokenOverview: res.tokenOverview } : prev,
+                  );
+                }
+              } catch (err) {
+                setToast({ kind: 'danger', text: (err as Error).message });
+              } finally {
+                setBusy(false);
+              }
+            }}
+            onTogglePlugin={async (pluginId, enabled, workspacePath) => {
+              setBusy(true);
+              try {
+                const res = await callAppTool<{ tokenOverview?: TokenMetricsOverview }>(
+                  'toggle_plugin_enabled',
+                  { pluginId, enabled, workspacePath },
+                );
+                if (res?.tokenOverview) {
+                  setPayload((prev) =>
+                    prev ? { ...prev, tokenOverview: res.tokenOverview } : prev,
+                  );
+                }
+                setToast({
+                  kind: 'success',
+                  text: `Plugin "${pluginId}" ${enabled ? 'enabled' : 'disabled'} in config.json (backup created).`,
+                });
+              } catch (err) {
+                setToast({ kind: 'danger', text: (err as Error).message });
+              } finally {
+                setBusy(false);
+              }
+            }}
+            onExport={async (format, workspacePath) => {
+              setBusy(true);
+              try {
+                const res = await callAppTool<{
+                  format?: string;
+                  content?: string;
+                  savedPath?: string | null;
+                }>('export_token_metrics', { format, workspacePath, saveToVault: true });
+                if (res?.content) {
+                  const blob = new Blob([res.content], {
+                    type: format === 'json' ? 'application/json' : 'text/csv;charset=utf-8',
+                  });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement('a');
+                  a.href = url;
+                  a.download = `token-metrics.${format}`;
+                  a.click();
+                  URL.revokeObjectURL(url);
+                }
+                setToast({
+                  kind: 'success',
+                  text: res?.savedPath
+                    ? `Exported ${format.toUpperCase()} report & saved to ${res.savedPath}`
+                    : `Downloaded ${format.toUpperCase()} token report.`,
+                });
+              } catch (err) {
+                setToast({ kind: 'danger', text: (err as Error).message });
+              } finally {
+                setBusy(false);
+              }
+            }}
+            onSavePricingAndBudgets={async (patch) => {
+              setBusy(true);
+              try {
+                await callAppTool('app_manage_config', { action: 'save', ...patch });
+                setToast({ kind: 'success', text: 'Token budgets & pricing rates saved.' });
+                await refreshAll({ tab: 'tokens' });
+              } catch (err) {
+                setToast({ kind: 'danger', text: (err as Error).message });
+              } finally {
+                setBusy(false);
+              }
+            }}
+            onJumpToProject={(projectId) => handleNavigate('projects', { projectId })}
+            onJumpToConversation={(projectId, conversationId) =>
+              handleNavigate('projects', { projectId, conversationId })
+            }
+            onJumpToTree={(scopeKind, targetId) =>
+              handleNavigate('trees', { treeScopeKind: scopeKind, treeTargetId: targetId })
+            }
+            onOpenFile={(filePath) => handleOpenFile(filePath)}
+          />
+        )}
         {activeTab === 'scheduled' && (
           <ScheduledTab
             tasks={payload.scheduledTasks ?? []}
@@ -1552,9 +1681,11 @@ export const App: React.FC = () => {
         ? 'ALL CONVERSATIONS'
         : activeTab === 'trees'
           ? 'FOLDER TREES'
-          : activeTab === 'scheduled'
-            ? 'SCHEDULED TASKS'
-            : activeTab.toUpperCase();
+          : activeTab === 'tokens'
+            ? 'TOKENS & METRICS'
+            : activeTab === 'scheduled'
+              ? 'SCHEDULED TASKS'
+              : activeTab.toUpperCase();
 
     return (
       <div className="app-shell theme-amiga amiga-shell">
@@ -1651,6 +1782,12 @@ export const App: React.FC = () => {
             onClick={() => setActiveTab('projects')}
           >
             <FolderKanban size={14} /> Projects
+          </button>
+          <button
+            className={`nav-tab ${activeTab === 'tokens' ? 'active' : ''}`}
+            onClick={() => setActiveTab('tokens')}
+          >
+            <Coins size={14} /> Tokens
           </button>
           <button
             className={`nav-tab ${activeTab === 'scheduled' ? 'active' : ''}`}

@@ -241,15 +241,49 @@ function amigaPeriodToXmNote(period: number): number {
   return Math.max(1, Math.min(96, note));
 }
 
+function detectM15Soundtracker(bytes: Uint8Array): boolean {
+  if (bytes.length < 600) return false;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let sampleBytes = 0;
+  for (let i = 0; i < 15; i++) {
+    const off = 20 + i * 30;
+    const len = view.getUint16(off + 22, false) * 2;
+    const vol = bytes[off + 25];
+    if (vol > 64) return false;
+    sampleBytes += len;
+  }
+  const songLen = bytes[470];
+  if (songLen < 1 || songLen > 128) return false;
+  let maxPattern = 0;
+  for (let i = 0; i < 128; i++) {
+    const ord = bytes[472 + i];
+    if (ord > 127) return false;
+    if (ord > maxPattern) maxPattern = ord;
+  }
+  const minTotalSize = 600 + (maxPattern + 1) * 1024;
+  return minTotalSize + sampleBytes <= bytes.length + 64 && sampleBytes > 0;
+}
+
 export function parseModModule(bytes: Uint8Array): XmModule {
-  const channelCount = detectModChannels(bytes);
+  let channelCount = detectModChannels(bytes);
+  let isM15 = false;
   if (channelCount === 0) {
-    throw new Error('Unsupported ProTracker MOD signature');
+    if (detectM15Soundtracker(bytes)) {
+      channelCount = 4;
+      isM15 = true;
+    } else {
+      throw new Error('Unsupported ProTracker MOD signature');
+    }
   }
 
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const title = readAscii(bytes, 0, 20);
-  const tag = readAscii(bytes, 1080, 4);
+  const tag = isM15 ? 'M15' : readAscii(bytes, 1080, 4);
+  const sampleCount = isM15 ? 15 : 31;
+  const songLenOffset = isM15 ? 470 : 950;
+  const metaByteOffset = isM15 ? 471 : 951;
+  const orderOffset = isM15 ? 472 : 952;
+  const patternOffset = isM15 ? 600 : 1084;
 
   const sampleMeta: Array<{
     name: string;
@@ -260,7 +294,7 @@ export function parseModModule(bytes: Uint8Array): XmModule {
     loopLength: number;
   }> = [];
 
-  for (let i = 0; i < 31; i++) {
+  for (let i = 0; i < sampleCount; i++) {
     const off = 20 + i * 30;
     const name = readAscii(bytes, off, 22);
     const length = view.getUint16(off + 22, false) * 2;
@@ -279,10 +313,11 @@ export function parseModModule(bytes: Uint8Array): XmModule {
     });
   }
 
-  const songLength = Math.max(1, Math.min(128, bytes[950] || 1));
-  const rawRestart = bytes[951] ?? 0;
-  const restartPosition = rawRestart < songLength ? rawRestart : 0;
-  const orderTable = bytes.slice(952, 952 + 128);
+  const songLength = Math.max(1, Math.min(128, bytes[songLenOffset] || 1));
+  const rawMetaByte = bytes[metaByteOffset] ?? 0;
+  const restartPosition = !isM15 && rawMetaByte < songLength ? rawMetaByte : 0;
+  const defaultBpm = isM15 && rawMetaByte >= 32 && rawMetaByte <= 240 ? rawMetaByte : 125;
+  const orderTable = bytes.slice(orderOffset, orderOffset + 128);
 
   let maxPattern = 0;
   for (let i = 0; i < songLength; i++) {
@@ -290,7 +325,7 @@ export function parseModModule(bytes: Uint8Array): XmModule {
   }
   const patternCount = maxPattern + 1;
 
-  let pos = 1084;
+  let pos = patternOffset;
   const patterns: Array<{ rows: number; data: XmPatternCell[] }> = [];
   for (let p = 0; p < patternCount; p++) {
     const rows = 64;
@@ -350,7 +385,7 @@ export function parseModModule(bytes: Uint8Array): XmModule {
 
   return {
     title,
-    tracker: `ProTracker (${tag})`,
+    tracker: isM15 ? 'Soundtracker (15-sample)' : `ProTracker (${tag})`,
     songLength,
     restartPosition,
     channelCount,
@@ -358,7 +393,7 @@ export function parseModModule(bytes: Uint8Array): XmModule {
     instrumentCount: instruments.length,
     linearPeriods: false,
     defaultTempo: 6,
-    defaultBpm: 125,
+    defaultBpm,
     orderTable: orderTable.slice(0, songLength),
     patterns,
     instruments,

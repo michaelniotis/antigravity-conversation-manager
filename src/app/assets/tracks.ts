@@ -1,5 +1,6 @@
 import { DROP_THE_PANIC_MOD_BASE64 } from './dropThePanicTrack';
 import { IMPLODER_XM_BASE64 } from './imploderTrack';
+import { NOTHING_MOD_BASE64 } from './nothingTrack';
 
 export interface AmigaTrackEntry {
   id: string;
@@ -23,5 +24,12 @@ export const AMIGA_TRACKS: AmigaTrackEntry[] = [
     cassetteLabel: 'IMPLODER.XM C-60 AMIGA',
     format: 'XM',
     base64: IMPLODER_XM_BASE64,
+  },
+  {
+    id: 'nothing',
+    shortName: 'NOTHING.MOD',
+    cassetteLabel: 'NOTHING.MOD (CRACKED!)',
+    format: 'MOD',
+    base64: NOTHING_MOD_BASE64,
   },
 ];

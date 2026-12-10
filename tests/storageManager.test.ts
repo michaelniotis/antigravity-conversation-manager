@@ -23,6 +23,7 @@ import { ProjectMigratorService } from '../src/server/services/projectMigrator.j
 import { BackupManagerService } from '../src/server/services/backupManager.js';
 import { FolderTreeService, formatAsciiFolderTree } from '../src/server/services/folderTree.js';
 import { ScheduledTasksService, buildScheduleArgs, parseScheduleArgs } from '../src/server/services/scheduledTasks.js';
+import { TokenMetricsService } from '../src/server/services/tokenMetrics.js';
 import { AMIGA_TRACKS } from '../src/app/assets/tracks.js';
 import { DROP_THE_PANIC_MOD_BASE64 } from '../src/app/assets/dropThePanicTrack.js';
 import { IMPLODER_XM_BASE64 } from '../src/app/assets/imploderTrack.js';
@@ -1859,5 +1860,142 @@ describe('ScheduledTasksService (Scheduled sidecar detection, annotation & updat
     expect(afterRename[0].hasLegacyPathMismatch).toBe(false);
     expect(afterRename[0].accessGrants).toEqual([path.resolve(renamedPath)]);
     expect(afterRename[0].prompt).toContain(path.resolve(renamedPath));
+  });
+});
+
+describe('TokenMetricsService (Trajectory telemetry, mtime cache, customization budgets & export)', () => {
+  it('parses conversation DB telemetry, tracks compactions, caches by mtime+size, scans customization budgets, toggles plugins, and exports CSV/JSON', async () => {
+    const env = createFixtureEnv();
+    const svc = new ProjectsConversationsService(env.paths, env.state);
+    const createdProj = svc.createProject({ name: 'TokenWorkspace', folderPath: env.workspaceRoot });
+
+    // Create minimal protobuf encoder for test DB blobs
+    const varint = (n: number): Buffer => {
+      const out: number[] = [];
+      let v = BigInt(n);
+      while (v >= 0x80n) {
+        out.push(Number((v & 0x7fn) | 0x80n));
+        v >>= 7n;
+      }
+      out.push(Number(v));
+      return Buffer.from(out);
+    };
+    const kvVarint = (field: number, val: number) =>
+      Buffer.concat([varint((field << 3) | 0), varint(val)]);
+    const kvBytes = (field: number, data: Buffer | string) => {
+      const buf = typeof data === 'string' ? Buffer.from(data, 'utf8') : data;
+      return Buffer.concat([varint((field << 3) | 2), varint(buf.length), buf]);
+    };
+
+    fs.mkdirSync(env.paths.conversationsDir, { recursive: true });
+    const dbPath = path.join(env.paths.conversationsDir, `${env.convId}.db`);
+    const convDb = new DatabaseSync(dbPath);
+    convDb.exec(`
+      CREATE TABLE gen_metadata (idx integer PRIMARY KEY, data blob, size integer NOT NULL DEFAULT 0);
+      CREATE TABLE steps (idx integer PRIMARY KEY, metadata blob, error_details blob);
+    `);
+
+    const gmInner = Buffer.concat([kvVarint(1, 1318), kvBytes(28, 'gemini-3.8-flash-high')]);
+    convDb.prepare('INSERT INTO gen_metadata VALUES (?, ?, ?)').run(0, kvBytes(3, gmInner), 0);
+
+    const makeLlmMeta = (latencyMs: number, promptTok: number, outTok: number, thinkTok: number) =>
+      kvBytes(
+        9,
+        Buffer.concat([
+          kvVarint(1, 1318),
+          kvVarint(2, latencyMs),
+          kvVarint(3, outTok + thinkTok),
+          kvVarint(5, promptTok),
+          kvVarint(9, outTok),
+          kvVarint(10, thinkTok),
+        ]),
+      );
+    const makeToolMeta = (toolName: string) => kvBytes(4, kvBytes(2, toolName));
+
+    // Step 1: 40K prompt -> Step 2: 120K prompt -> Step 3: 25K prompt (compaction drop!)
+    convDb.prepare('INSERT INTO steps VALUES (?, ?, ?)').run(0, makeLlmMeta(1500, 40000, 300, 500), null);
+    convDb.prepare('INSERT INTO steps VALUES (?, ?, ?)').run(1, makeToolMeta('run_command'), null);
+    convDb.prepare('INSERT INTO steps VALUES (?, ?, ?)').run(2, makeLlmMeta(2500, 120000, 400, 600), null);
+    convDb
+      .prepare('INSERT INTO steps VALUES (?, ?, ?)')
+      .run(3, makeToolMeta('run_command'), Buffer.from([1, 2]));
+    convDb.prepare('INSERT INTO steps VALUES (?, ?, ?)').run(4, makeLlmMeta(1000, 25000, 200, 100), null);
+    convDb.close();
+
+    // Workspace + global + plugin customizations
+    fs.writeFileSync(path.join(env.workspaceRoot, 'GEMINI.md'), 'Always validate inputs.\n'.repeat(20), 'utf8');
+    const wsSkillDir = path.join(env.workspaceRoot, '.agents', 'skills', 'ws-helper');
+    fs.mkdirSync(wsSkillDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(wsSkillDir, 'SKILL.md'),
+      '---\nname: ws-helper\ndescription: Helps inspect workspace artifacts and status.\n---\nBody\n',
+      'utf8',
+    );
+    const plugDir = path.join(env.paths.pluginsDir, 'demo-plugin');
+    fs.mkdirSync(path.join(plugDir, 'skills', 'demo-skill'), { recursive: true });
+    fs.writeFileSync(
+      path.join(plugDir, 'skills', 'demo-skill', 'SKILL.md'),
+      '---\nname: demo-skill\ndescription: Demo plugin capability description text.\n---\n',
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(plugDir, 'mcp_config.json'),
+      JSON.stringify({ mcpServers: { demoMcp: { command: 'node', args: ['srv.js'] } } }),
+      'utf8',
+    );
+    fs.mkdirSync(env.paths.configDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(env.paths.configDir, 'config.json'),
+      JSON.stringify({ plugins: { 'demo-plugin': { enabled: true } } }),
+      'utf8',
+    );
+
+    // Move conv into createdProj so project rollup maps cleanly
+    const db = new DatabaseSync(env.paths.summariesDb);
+    db.prepare('UPDATE conversation_summaries SET project_id = ? WHERE conversation_id = ?').run(
+      createdProj.id,
+      env.convId,
+    );
+    db.close();
+
+    const { projects, conversations } = await svc.listProjectsAndConversations({ includeArchived: true });
+    const tmSvc = new TokenMetricsService(env.paths, env.state);
+
+    // Cold scan (cacheMisses = 1)
+    const ov1 = tmSvc.getOverview(projects, conversations, { workspacePath: env.workspaceRoot });
+    expect(ov1.cacheMisses).toBe(1);
+    expect(ov1.cacheHits).toBe(0);
+    expect(ov1.totalLlmCalls).toBe(3);
+    expect(ov1.totalPromptTokens).toBe(185000);
+    expect(ov1.totalOutputTokens).toBe(900);
+    expect(ov1.totalThinkingTokens).toBe(1200);
+    expect(ov1.peakContextTokens).toBe(120000);
+    expect(ov1.totalCompactions).toBe(1);
+    expect(ov1.totalToolCalls).toBe(2);
+    expect(ov1.totalToolErrors).toBe(1);
+    expect(ov1.byModel[0].model).toBe('gemini-3.8-flash-high');
+    expect(ov1.customizationBudget.rulesTokens).toBeGreaterThan(20);
+    expect(ov1.customizationBudget.skillsTokens).toBeGreaterThan(10);
+    expect(ov1.customizationBudget.mcpTokens).toBeGreaterThan(20);
+
+    // Second scan hits cache (cacheHits = 1, cacheMisses = 0)
+    const ov2 = tmSvc.getOverview(projects, conversations, { workspacePath: env.workspaceRoot });
+    expect(ov2.cacheHits).toBe(1);
+    expect(ov2.cacheMisses).toBe(0);
+
+    // Annotate rollups + export CSV & JSON
+    tmSvc.annotateProjectsAndConversations(projects, conversations, ov2);
+    expect(projects.find((p) => p.id === createdProj.id)?.tokenMetrics?.promptTokens).toBe(185000);
+    expect(conversations.find((c) => c.id === env.convId)?.tokenMetrics?.compactions).toBe(1);
+
+    const csvOut = tmSvc.exportReport(ov2, 'csv', true);
+    expect(csvOut.content).toContain('gemini-3.8-flash-high');
+    expect(csvOut.savedPath && fs.existsSync(csvOut.savedPath)).toBe(true);
+
+    // Toggle plugin disabled -> reduces skill & mcp customization budget tokens
+    tmSvc.setPluginEnabled('demo-plugin', false);
+    const afterDisable = tmSvc.scanCustomizationBudget(env.workspaceRoot);
+    expect(afterDisable.plugins.find((p) => p.pluginId === 'demo-plugin')?.enabled).toBe(false);
+    expect(afterDisable.otherTotalTokens).toBeLessThan(ov1.customizationBudget.otherTotalTokens);
   });
 });

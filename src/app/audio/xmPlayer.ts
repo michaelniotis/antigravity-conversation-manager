@@ -30,11 +30,23 @@ interface ScriptProcessorLike {
   disconnect: () => void;
 }
 
+interface AnalyserNodeLike {
+  fftSize: number;
+  frequencyBinCount: number;
+  smoothingTimeConstant: number;
+  minDecibels: number;
+  maxDecibels: number;
+  getByteFrequencyData: (array: Uint8Array) => void;
+  connect?: (dest: unknown) => void;
+  disconnect: () => void;
+}
+
 interface AudioContextLike {
   state: string;
   destination: unknown;
   createGain: () => GainNodeLike;
   createScriptProcessor: (bufferSize: number, inputs: number, outputs: number) => ScriptProcessorLike;
+  createAnalyser?: () => AnalyserNodeLike;
   resume: () => Promise<void>;
   suspend: () => Promise<void>;
   close: () => Promise<void>;
@@ -73,6 +85,9 @@ export class XmAudioPlayer {
   private ctx: AudioContextLike | null = null;
   private processor: ScriptProcessorLike | null = null;
   private gainNode: GainNodeLike | null = null;
+  private analyser: AnalyserNodeLike | null = null;
+  private freqBins: Uint8Array | null = null;
+  private smoothedBands: number[] = [];
   private playing = false;
   private masterVolume = 0.65;
   private repeatMode: XmRepeatMode = 'song';
@@ -151,6 +166,76 @@ export class XmAudioPlayer {
 
   getChannelLevels(): number[] {
     return this.channels.map((ch) => Math.min(1, ch.meter));
+  }
+
+  getSpectrumBands(bandCount = 21): number[] {
+    const count = Math.max(4, Math.min(64, Math.floor(bandCount)));
+    if (this.smoothedBands.length !== count) {
+      this.smoothedBands = new Array(count).fill(0);
+    }
+
+    const raw = new Array<number>(count).fill(0);
+    let usedAnalyser = false;
+
+    if (this.analyser && this.freqBins && this.playing) {
+      this.analyser.getByteFrequencyData(this.freqBins);
+      const binCount = this.freqBins.length;
+      let peakBin = 0;
+      for (let i = 0; i < binCount; i++) {
+        if (this.freqBins[i] > peakBin) peakBin = this.freqBins[i];
+      }
+      if (peakBin > 0) {
+        usedAnalyser = true;
+        // Map musically relevant FFT bins (skipping DC, up to ~16kHz) logarithmically across columns
+        const maxUsefulBin = Math.max(2, Math.floor(binCount * 0.85));
+        for (let b = 0; b < count; b++) {
+          const t0 = b / count;
+          const t1 = (b + 1) / count;
+          const i0 = Math.max(1, Math.floor(Math.pow(maxUsefulBin, t0)));
+          const i1 = Math.max(i0 + 1, Math.ceil(Math.pow(maxUsefulBin, t1)));
+          let sum = 0;
+          let hits = 0;
+          for (let bin = i0; bin < Math.min(binCount, i1); bin++) {
+            sum += this.freqBins[bin] / 255;
+            hits++;
+          }
+          // Gentle emphasis toward upper mids/highs so hi-hats & melody sparkle cleanly
+          const tilt = 0.86 + 0.24 * (b / Math.max(1, count - 1));
+          raw[b] = Math.min(1, (hits > 0 ? sum / hits : 0) * tilt);
+        }
+      }
+    }
+
+    if (!usedAnalyser) {
+      // Fallback: pitch-to-band projection from active tracker channels + harmonic overtone
+      for (const ch of this.channels) {
+        if (ch.meter <= 0.005) continue;
+        const hz = ch.active ? this.periodToHz(ch.period) : 220;
+        const center = Math.max(
+          0,
+          Math.min(count - 1, ((Math.log2(Math.max(55, hz)) - Math.log2(55)) / Math.log2(8800 / 55)) * (count - 1)),
+        );
+        const harmonicCenter = Math.min(count - 1, center + count * 0.28);
+        const amp = Math.min(1, ch.meter * 1.35);
+        for (let b = 0; b < count; b++) {
+          const d1 = b - center;
+          const d2 = b - harmonicCenter;
+          const contrib = amp * (Math.exp(-(d1 * d1) / 3.2) + 0.45 * Math.exp(-(d2 * d2) / 4.5));
+          raw[b] = Math.min(1, raw[b] + contrib);
+        }
+      }
+    }
+
+    // Spatial blur + fast-attack / phosphor-decay smoothing
+    for (let b = 0; b < count; b++) {
+      const left = b > 0 ? raw[b - 1] : raw[b];
+      const right = b < count - 1 ? raw[b + 1] : raw[b];
+      const blended = Math.min(1, raw[b] * 0.76 + (left + right) * 0.12);
+      const prev = this.smoothedBands[b] ?? 0;
+      this.smoothedBands[b] = blended >= prev ? blended : prev * 0.72 + blended * 0.28;
+    }
+
+    return [...this.smoothedBands];
   }
 
   getPositionInfo(): {
@@ -249,6 +334,15 @@ export class XmAudioPlayer {
         this.mixAudio(left, right, ev.outputBuffer.sampleRate);
       };
       this.processor.connect(this.gainNode);
+      if (typeof this.ctx.createAnalyser === 'function') {
+        this.analyser = this.ctx.createAnalyser();
+        this.analyser.fftSize = 128;
+        this.analyser.smoothingTimeConstant = 0.7;
+        this.analyser.minDecibels = -88;
+        this.analyser.maxDecibels = -16;
+        this.freqBins = new Uint8Array(this.analyser.frequencyBinCount);
+        this.processor.connect(this.analyser);
+      }
       this.gainNode.connect(this.ctx.destination);
     }
     return this.ctx;
@@ -289,20 +383,25 @@ export class XmAudioPlayer {
     for (const ch of this.channels) {
       ch.meter = 0;
     }
+    this.smoothedBands.fill(0);
   }
 
   dispose(): void {
     this.playing = false;
     try {
       this.processor?.disconnect();
+      this.analyser?.disconnect();
       this.gainNode?.disconnect();
       void this.ctx?.close();
     } catch {
       // ignore teardown errors
     }
     this.processor = null;
+    this.analyser = null;
+    this.freqBins = null;
     this.gainNode = null;
     this.ctx = null;
+    this.smoothedBands = [];
   }
 
   private noteToPeriod(note: number, sample: XmSample): number {

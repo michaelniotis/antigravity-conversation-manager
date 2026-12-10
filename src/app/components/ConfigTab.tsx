@@ -53,6 +53,8 @@ interface ConfigTabProps {
     writeArchivedMarkers?: boolean;
     workspaceBookmarks?: string[];
     customDirectories?: CustomDirectoryEntry[];
+    tokenRulesBudget?: number;
+    tokenCustomizationsBudget?: number;
   }) => Promise<void>;
   onResetPreset: (preset: 'generic' | 'autodetect') => Promise<void>;
   onEnsureDir: (dirPath: string) => Promise<void>;
@@ -104,6 +106,12 @@ export const ConfigTab: React.FC<ConfigTabProps> = ({
   const [geminiRootInput, setGeminiRootInput] = useState(cfg.geminiRoot ?? '');
   const [archiveMode, setArchiveMode] = useState<ArchiveMode>(cfg.defaultArchiveMode);
   const [writeMarkers, setWriteMarkers] = useState<boolean>(cfg.writeArchivedMarkers);
+  const [rulesBudgetInput, setRulesBudgetInput] = useState<string>(
+    String(cfg.tokenRulesBudget ?? 20000),
+  );
+  const [otherBudgetInput, setOtherBudgetInput] = useState<string>(
+    String(cfg.tokenCustomizationsBudget ?? 20000),
+  );
   const [bookmarkInput, setBookmarkInput] = useState('');
 
   const [newDirLabel, setNewDirLabel] = useState('');
@@ -121,6 +129,8 @@ export const ConfigTab: React.FC<ConfigTabProps> = ({
     setGeminiRootInput(cfg.geminiRoot ?? '');
     setArchiveMode(cfg.defaultArchiveMode);
     setWriteMarkers(cfg.writeArchivedMarkers);
+    setRulesBudgetInput(String(cfg.tokenRulesBudget ?? 20000));
+    setOtherBudgetInput(String(cfg.tokenCustomizationsBudget ?? 20000));
   }, [cfg]);
 
   const customStatuses = overview.customDirectoryStatuses ?? [];
@@ -366,6 +376,31 @@ export const ConfigTab: React.FC<ConfigTabProps> = ({
             </div>
           </div>
 
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10 }}>
+            <div>
+              <label className="stat-label">Rules Token Budget (Antigravity default: 20,000)</label>
+              <input
+                className="input mono"
+                type="number"
+                min={1000}
+                step={1000}
+                value={rulesBudgetInput}
+                onChange={(e) => setRulesBudgetInput(e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="stat-label">Other Customizations Budget (Skills+Subagents+MCP)</label>
+              <input
+                className="input mono"
+                type="number"
+                min={1000}
+                step={1000}
+                value={otherBudgetInput}
+                onChange={(e) => setOtherBudgetInput(e.target.value)}
+              />
+            </div>
+          </div>
+
           <div className="toolbar" style={{ justifyContent: 'flex-end' }}>
             <button
               className="btn primary"
@@ -376,6 +411,8 @@ export const ConfigTab: React.FC<ConfigTabProps> = ({
                   projectsRoot: projectsRootInput.trim(),
                   backupRoot: backupRootInput.trim(),
                   geminiRoot: geminiRootInput.trim(),
+                  tokenRulesBudget: Math.max(1000, Number(rulesBudgetInput) || 20000),
+                  tokenCustomizationsBudget: Math.max(1000, Number(otherBudgetInput) || 20000),
                 })
               }
             >

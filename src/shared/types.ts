@@ -1,6 +1,14 @@
-export const APP_VERSION = '1.0.9';
+export const APP_VERSION = '1.1.0';
 
-export type TabId = 'dashboard' | 'projects' | 'vault' | 'artifacts' | 'trees' | 'scheduled' | 'config';
+export type TabId =
+  | 'dashboard'
+  | 'projects'
+  | 'tokens'
+  | 'vault'
+  | 'artifacts'
+  | 'trees'
+  | 'scheduled'
+  | 'config';
 
 export type FolderTreeScopeKind =
   | 'global_gemini'
@@ -68,6 +76,13 @@ export interface DirectoryDefaultsPreset {
   backupRoot: string;
 }
 
+export interface ModelPricingRate {
+  pattern: string;
+  inputPerMillionUsd: number;
+  outputPerMillionUsd: number;
+  thinkingPerMillionUsd?: number;
+}
+
 export interface PluginConfig {
   geminiRoot?: string;
   vaultRoot: string;
@@ -77,6 +92,9 @@ export interface PluginConfig {
   workspaceBookmarks: string[];
   writeArchivedMarkers: boolean;
   customDirectories: CustomDirectoryEntry[];
+  tokenRulesBudget?: number;
+  tokenCustomizationsBudget?: number;
+  modelPricingRates?: ModelPricingRate[];
 }
 
 export interface UnregisteredProjectFolder {
@@ -131,6 +149,7 @@ export interface ProjectSummary {
   scheduledSidecarId?: string;
   scheduledCron?: string;
   scheduledEnabled?: boolean;
+  tokenMetrics?: ProjectTokenRollup;
 }
 
 export interface DeleteEmptyProjectsResult {
@@ -171,6 +190,7 @@ export interface ConversationEntry {
   scheduledSidecarId?: string;
   scheduledCron?: string;
   scheduledEnabled?: boolean;
+  tokenMetrics?: ConversationTokenRollup;
 }
 
 export interface TranscriptSearchMatch {
@@ -341,6 +361,7 @@ export interface OpenManagerPayload {
   backups: BackupRecord[];
   unregisteredFolders: UnregisteredProjectFolder[];
   scheduledTasks?: ScheduledTaskEntry[];
+  tokenOverview?: TokenMetricsOverview;
 }
 
 export interface ScheduledTaskRun {
@@ -399,4 +420,135 @@ export interface FilePreviewResult {
   truncated: boolean;
   totalLines: number;
   content: string;
+}
+
+export interface ConversationTokenRollup {
+  promptTokens: number;
+  outputTokens: number;
+  thinkingTokens: number;
+  peakContextTokens: number;
+  llmCalls: number;
+  compactions: number;
+  avgLatencyMs: number;
+  primaryModel: string | null;
+  estimatedUsd: number;
+}
+
+export interface ProjectTokenRollup {
+  promptTokens: number;
+  outputTokens: number;
+  thinkingTokens: number;
+  peakContextTokens: number;
+  llmCalls: number;
+  compactions: number;
+  estimatedUsd: number;
+}
+
+export type CustomizationCategory = 'rules' | 'skills' | 'subagents' | 'mcp';
+
+export interface CustomizationTokenItem {
+  id: string;
+  category: CustomizationCategory;
+  name: string;
+  source: 'builtin' | 'plugin' | 'global' | 'workspace';
+  pluginId?: string;
+  filePath: string;
+  bytes: number;
+  estimatedTokens: number;
+  enabled: boolean;
+  truncatedRisk?: boolean;
+}
+
+export interface PluginCustomizationSummary {
+  pluginId: string;
+  enabled: boolean;
+  installedFromId?: string;
+  version?: string;
+  ruleTokens: number;
+  skillTokens: number;
+  mcpTokens: number;
+  totalTokens: number;
+  itemCount: number;
+}
+
+export interface CustomizationBudgetSnapshot {
+  workspacePath: string | null;
+  rulesLimit: number;
+  otherLimit: number;
+  rulesTokens: number;
+  skillsTokens: number;
+  subagentsTokens: number;
+  mcpTokens: number;
+  otherTotalTokens: number;
+  items: CustomizationTokenItem[];
+  plugins: PluginCustomizationSummary[];
+  warnings: string[];
+}
+
+export interface ContextCurvePoint {
+  stepIndex: number;
+  promptTokens: number;
+  compacted?: boolean;
+}
+
+export interface ModelTokenBreakdown {
+  model: string;
+  llmCalls: number;
+  promptTokens: number;
+  outputTokens: number;
+  thinkingTokens: number;
+  estimatedUsd: number;
+}
+
+export interface ToolUsageMetric {
+  name: string;
+  calls: number;
+  errors: number;
+}
+
+export interface ConversationTokenDetail {
+  conversationId: string;
+  title: string;
+  projectId: string;
+  projectName: string;
+  updatedAt: string | null;
+  llmCalls: number;
+  promptTokens: number;
+  outputTokens: number;
+  thinkingTokens: number;
+  totalGeneratedTokens: number;
+  peakContextTokens: number;
+  latestContextTokens: number;
+  compactions: number;
+  totalLatencyMs: number;
+  avgLatencyMs: number;
+  models: Record<string, ModelTokenBreakdown>;
+  primaryModel: string | null;
+  estimatedUsd: number;
+  toolCalls: number;
+  toolErrors: number;
+  contextCurve: ContextCurvePoint[];
+}
+
+export interface TokenMetricsOverview {
+  generatedAt: string;
+  cacheHits: number;
+  cacheMisses: number;
+  scanDurationMs: number;
+  rulesBudget: number;
+  customizationsBudget: number;
+  totalLlmCalls: number;
+  totalPromptTokens: number;
+  totalOutputTokens: number;
+  totalThinkingTokens: number;
+  peakContextTokens: number;
+  totalCompactions: number;
+  avgLatencyMs: number;
+  totalToolCalls: number;
+  totalToolErrors: number;
+  totalEstimatedUsd: number;
+  byModel: ModelTokenBreakdown[];
+  topTools: ToolUsageMetric[];
+  customizationBudget: CustomizationBudgetSnapshot;
+  conversations: ConversationTokenDetail[];
 }
