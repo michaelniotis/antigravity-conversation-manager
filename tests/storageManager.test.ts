@@ -23,7 +23,7 @@ import { ProjectMigratorService } from '../src/server/services/projectMigrator.j
 import { BackupManagerService } from '../src/server/services/backupManager.js';
 import { FolderTreeService, formatAsciiFolderTree } from '../src/server/services/folderTree.js';
 import { ScheduledTasksService, buildScheduleArgs, parseScheduleArgs } from '../src/server/services/scheduledTasks.js';
-import { TokenMetricsService } from '../src/server/services/tokenMetrics.js';
+import { TokenMetricsService, parseLiteLlmPricingCatalog } from '../src/server/services/tokenMetrics.js';
 import { AMIGA_TRACKS } from '../src/app/assets/tracks.js';
 import { DROP_THE_PANIC_MOD_BASE64 } from '../src/app/assets/dropThePanicTrack.js';
 import { IMPLODER_XM_BASE64 } from '../src/app/assets/imploderTrack.js';
@@ -1997,5 +1997,42 @@ describe('TokenMetricsService (Trajectory telemetry, mtime cache, customization 
     const afterDisable = tmSvc.scanCustomizationBudget(env.workspaceRoot);
     expect(afterDisable.plugins.find((p) => p.pluginId === 'demo-plugin')?.enabled).toBe(false);
     expect(afterDisable.otherTotalTokens).toBeLessThan(ov1.customizationBudget.otherTotalTokens);
+  });
+
+  it('syncs model pricing rates from online LiteLLM catalog JSON and falls back cleanly offline', async () => {
+    const env = createFixtureEnv();
+    const tmSvc = new TokenMetricsService(env.paths, env.state);
+
+    const parsed = parseLiteLlmPricingCatalog({
+      'gemini-3.8-flash': { input_cost_per_token: 0.00000075, output_cost_per_token: 0.00000375 },
+      'gemini-pro-latest': { input_cost_per_token: 0.000002, output_cost_per_token: 0.000012 },
+      'claude-sonnet-4-5': { input_cost_per_token: 0.000003, output_cost_per_token: 0.000015 },
+    });
+    expect(parsed.find((r) => r.pattern === '3.8-flash')?.inputPerMillionUsd).toBe(0.75);
+    expect(parsed.find((r) => r.pattern === 'pro')?.outputPerMillionUsd).toBe(12);
+    expect(parsed.find((r) => r.pattern === 'claude-sonnet')?.outputPerMillionUsd).toBe(15);
+
+    const okFetch = async () =>
+      new Response(
+        JSON.stringify({
+          'gemini-3.8-flash': { input_cost_per_token: 0.0000008, output_cost_per_token: 0.000004 },
+          'gemini-flash-latest': { input_cost_per_token: 0.0000008, output_cost_per_token: 0.000004 },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+
+    const resOk = await tmSvc.syncPricingOnline(true, okFetch as unknown as typeof fetch);
+    expect(resOk.synced).toBe(true);
+    expect(resOk.source).toBe('litellm-online');
+    expect(resOk.rates.find((r) => r.pattern === '3.8-flash')?.inputPerMillionUsd).toBe(0.8);
+    expect(env.state.getConfig().pricingSource).toBe('litellm-online');
+
+    const failFetch = async () => {
+      throw new Error('offline timeout');
+    };
+    const resFail = await tmSvc.syncPricingOnline(true, failFetch as unknown as typeof fetch);
+    expect(resFail.synced).toBe(false);
+    expect(resFail.error).toContain('offline timeout');
+    expect(resFail.rates.length).toBeGreaterThan(0);
   });
 });

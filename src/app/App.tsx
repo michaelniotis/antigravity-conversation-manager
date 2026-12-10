@@ -1465,6 +1465,37 @@ export const App: React.FC = () => {
                 setBusy(false);
               }
             }}
+            onSyncOnlinePricing={async (workspacePath) => {
+              setBusy(true);
+              try {
+                const res = await callAppTool<{
+                  syncResult?: { synced?: boolean; source?: string; rates?: unknown[]; error?: string };
+                  tokenOverview?: TokenMetricsOverview;
+                  config?: OpenManagerPayload['overview']['config'];
+                }>('sync_model_pricing', { force: true, workspacePath });
+                setPayload((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        ...(res?.tokenOverview ? { tokenOverview: res.tokenOverview } : {}),
+                        ...(res?.config
+                          ? { overview: { ...prev.overview, config: res.config } }
+                          : {}),
+                      }
+                    : prev,
+                );
+                setToast({
+                  kind: res?.syncResult?.synced ? 'success' : 'warning',
+                  text: res?.syncResult?.synced
+                    ? `Synced ${res.syncResult.rates?.length ?? 0} live model pricing rates from ${res.syncResult.source}.`
+                    : `Live pricing sync unavailable (${res?.syncResult?.error || 'offline'}); using ${res?.syncResult?.source || 'verified fallback'} rates.`,
+                });
+              } catch (err) {
+                setToast({ kind: 'danger', text: (err as Error).message });
+              } finally {
+                setBusy(false);
+              }
+            }}
             onSavePricingAndBudgets={async (patch) => {
               setBusy(true);
               try {

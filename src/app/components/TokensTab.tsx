@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -34,6 +34,7 @@ interface TokensTabProps {
   onChangeWorkspaceScope: (workspacePath: string | null) => Promise<void>;
   onTogglePlugin: (pluginId: string, enabled: boolean, workspacePath: string | null) => Promise<void>;
   onExport: (format: 'csv' | 'json', workspacePath: string | null) => Promise<void>;
+  onSyncOnlinePricing: (workspacePath: string | null) => Promise<void>;
   onSavePricingAndBudgets: (patch: {
     tokenRulesBudget: number;
     tokenCustomizationsBudget: number;
@@ -64,6 +65,7 @@ export const TokensTab: React.FC<TokensTabProps> = ({
   onChangeWorkspaceScope,
   onTogglePlugin,
   onExport,
+  onSyncOnlinePricing,
   onSavePricingAndBudgets,
   onJumpToProject,
   onJumpToConversation,
@@ -96,6 +98,12 @@ export const TokensTab: React.FC<TokensTabProps> = ({
   const [ratesDraft, setRatesDraft] = useState<ModelPricingRate[]>(
     () => config.modelPricingRates ?? [],
   );
+
+  useEffect(() => {
+    setRatesDraft(config.modelPricingRates ?? []);
+    setRulesBudgetInput(String(config.tokenRulesBudget ?? 20000));
+    setOtherBudgetInput(String(config.tokenCustomizationsBudget ?? 20000));
+  }, [config]);
 
   const convs = tokenOverview?.conversations ?? [];
   const filteredConvs = useMemo(() => {
@@ -349,8 +357,25 @@ export const TokensTab: React.FC<TokensTabProps> = ({
               </label>
             </div>
             <div>
-              <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>
-                Estimated API Pricing Rates ($ USD per 1M tokens)
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 6 }}>
+                <div style={{ fontSize: 12, fontWeight: 600 }}>
+                  Estimated API Pricing Rates ($ USD per 1M tokens)
+                  <span className="badge info" style={{ marginLeft: 8 }}>
+                    Source: {tokenOverview.pricingSource ?? config.pricingSource ?? 'builtin-verified'}
+                    {tokenOverview.pricingSyncedAt
+                      ? ` · Synced ${formatTimeAgo(tokenOverview.pricingSyncedAt)}`
+                      : ''}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="btn sm"
+                  disabled={busy}
+                  title="Fetch latest model pricing from BerriAI/litellm GitHub registry"
+                  onClick={() => void onSyncOnlinePricing(scopeWs || null)}
+                >
+                  <RefreshCw size={11} /> Sync Live Rates Online
+                </button>
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 8 }}>
                 {ratesDraft.map((r, idx) => (

@@ -223,6 +223,7 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
     });
     const scheduledTasks = scheduledService.listScheduledTasks(projects, conversations);
     scheduledService.annotateProjectsAndConversations(projects, conversations, scheduledTasks);
+    await tokenMetricsService.ensureLivePricing();
     const tokenOverview = tokenMetricsService.getOverview(projects, conversations, {
       workspacePath: params?.workspacePath,
     });
@@ -1649,6 +1650,7 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
       },
     },
     async (args) => {
+      await tokenMetricsService.ensureLivePricing();
       const { projects, conversations } = await projectsService.listProjectsAndConversations({
         includeArchived: true,
       });
@@ -1684,6 +1686,7 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
       },
     },
     async (args) => {
+      await tokenMetricsService.ensureLivePricing();
       const { projects, conversations } = await projectsService.listProjectsAndConversations({
         includeArchived: true,
       });
@@ -1701,6 +1704,47 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
         structuredContent: {
           initialTab: 'tokens',
           tokenOverview,
+        },
+      };
+    },
+  );
+
+  registerAppTool(
+    server,
+    'sync_model_pricing',
+    {
+      title: 'Sync Live Model Pricing from Online Registry',
+      description:
+        'Fetches current per-token USD rates for Gemini and Claude models from the live LiteLLM pricing registry and updates plugin pricing config.',
+      inputSchema: {
+        force: z.boolean().optional(),
+        workspacePath: z.string().nullable().optional(),
+      },
+      _meta: {
+        ui: { resourceUri: APP_URI },
+      },
+    },
+    async (args) => {
+      const syncResult = await tokenMetricsService.syncPricingOnline(args.force ?? true);
+      const { projects, conversations } = await projectsService.listProjectsAndConversations({
+        includeArchived: true,
+      });
+      const tokenOverview = tokenMetricsService.getOverview(projects, conversations, {
+        workspacePath: args.workspacePath ?? undefined,
+      });
+      return {
+        content: [
+          {
+            type: 'text',
+            text: syncResult.synced
+              ? `Synced ${syncResult.rates.length} live model pricing rate(s) from ${syncResult.source}.`
+              : `Pricing sync fell back to ${syncResult.source}${syncResult.error ? ` (${syncResult.error})` : ''}.`,
+          },
+        ],
+        structuredContent: {
+          syncResult,
+          tokenOverview,
+          config: state.getConfig(),
         },
       };
     },
@@ -1760,6 +1804,7 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
       },
     },
     async (args) => {
+      await tokenMetricsService.ensureLivePricing();
       const { projects, conversations } = await projectsService.listProjectsAndConversations({
         includeArchived: true,
       });

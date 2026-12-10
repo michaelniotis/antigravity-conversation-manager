@@ -25,6 +25,73 @@ import {
 const CACHE_SCHEMA_VERSION = 1;
 const COMPACTION_DROP_THRESHOLD = 50_000;
 const MAX_CURVE_POINTS = 40;
+export const LITELLM_PRICING_URL =
+  'https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json';
+const PRICING_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+
+interface LiteLlmModelEntry {
+  input_cost_per_token?: number;
+  output_cost_per_token?: number;
+}
+
+const PRICING_CATALOG_CANDIDATES: Array<{
+  pattern: string;
+  litellmKeys: string[];
+}> = [
+  { pattern: 'flash-lite', litellmKeys: ['gemini-flash-lite-latest', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'] },
+  { pattern: '3.8-flash-cyber', litellmKeys: ['gemini-3.8-flash-cyber'] },
+  { pattern: '3.8-flash', litellmKeys: ['gemini-3.8-flash', 'gemini-flash-latest'] },
+  { pattern: 'hydrogen', litellmKeys: ['gemini-4-hydrogen', 'gemini-3.8-flash-cyber', 'gemini-3.5-flash'] },
+  { pattern: 'flash', litellmKeys: ['gemini-flash-latest', 'gemini-3.8-flash', 'gemini-3-flash-preview'] },
+  { pattern: 'pro', litellmKeys: ['gemini-pro-latest', 'gemini-3.1-pro-preview', 'gemini-2.5-pro'] },
+  { pattern: 'claude-sonnet', litellmKeys: ['claude-sonnet-4-5', 'claude-3-7-sonnet-20250219', 'claude-3-5-sonnet-20241022'] },
+  { pattern: 'claude-opus', litellmKeys: ['claude-opus-4-7', 'claude-opus-4-6', 'claude-opus-4-5-20251101'] },
+  { pattern: 'claude-haiku', litellmKeys: ['claude-haiku-4-5', 'claude-3-5-haiku-20241022'] },
+];
+
+export function parseLiteLlmPricingCatalog(
+  catalog: Record<string, LiteLlmModelEntry>,
+): ModelPricingRate[] {
+  const rates: ModelPricingRate[] = [];
+  for (const spec of PRICING_CATALOG_CANDIDATES) {
+    let matched: LiteLlmModelEntry | undefined;
+    for (const k of spec.litellmKeys) {
+      const entry = catalog[k];
+      if (
+        entry &&
+        typeof entry.input_cost_per_token === 'number' &&
+        Number.isFinite(entry.input_cost_per_token) &&
+        entry.input_cost_per_token > 0
+      ) {
+        matched = entry;
+        break;
+      }
+    }
+    const fallback = DEFAULT_MODEL_PRICING_RATES.find((d) => d.pattern === spec.pattern);
+    if (matched) {
+      const inUsd = Number((matched.input_cost_per_token! * 1_000_000).toFixed(4));
+      const outUsd = Number(
+        (((matched.output_cost_per_token ?? matched.input_cost_per_token! * 4) * 1_000_000)).toFixed(4),
+      );
+      rates.push({
+        pattern: spec.pattern,
+        inputPerMillionUsd: inUsd,
+        outputPerMillionUsd: outUsd,
+        thinkingPerMillionUsd: outUsd,
+      });
+    } else if (fallback) {
+      rates.push({ ...fallback });
+    }
+  }
+  const flashRate = rates.find((r) => r.pattern === 'flash') ?? DEFAULT_MODEL_PRICING_RATES[DEFAULT_MODEL_PRICING_RATES.length - 1];
+  rates.push({
+    pattern: '*',
+    inputPerMillionUsd: flashRate.inputPerMillionUsd,
+    outputPerMillionUsd: flashRate.outputPerMillionUsd,
+    thinkingPerMillionUsd: flashRate.thinkingPerMillionUsd ?? flashRate.outputPerMillionUsd,
+  });
+  return rates;
+}
 
 interface CachedModelRaw {
   llmCalls: number;
@@ -395,12 +462,110 @@ function csvCell(value: string | number | null | undefined): string {
 
 export class TokenMetricsService {
   private readonly cachePath: string;
+  private readonly pricingCachePath: string;
 
   constructor(
     private readonly paths: GeminiPaths,
     private readonly state: PluginStateStore,
   ) {
     this.cachePath = path.join(state.dataDir, 'token-metrics-cache.json');
+    this.pricingCachePath = path.join(state.dataDir, 'pricing-cache.json');
+  }
+
+  async syncPricingOnline(
+    force = false,
+    fetchImpl: typeof fetch = fetch,
+  ): Promise<{
+    synced: boolean;
+    source: string;
+    syncedAt: string | null;
+    rates: ModelPricingRate[];
+    error?: string;
+  }> {
+    const cfg = this.state.getConfig();
+    if (!force && cfg.pricingSource === 'custom') {
+      return {
+        synced: false,
+        source: cfg.pricingSource,
+        syncedAt: cfg.pricingSyncedAt ?? null,
+        rates: cfg.modelPricingRates ?? DEFAULT_MODEL_PRICING_RATES,
+      };
+    }
+
+    const cached = readJsonSafe<{ syncedAt?: string; rates?: ModelPricingRate[]; source?: string }>(
+      this.pricingCachePath,
+      {},
+    );
+    const cacheAge = cached.syncedAt ? Date.now() - Date.parse(cached.syncedAt) : Number.POSITIVE_INFINITY;
+    if (!force && cached.rates?.length && cacheAge < PRICING_CACHE_TTL_MS) {
+      const next = this.state.saveConfig({
+        modelPricingRates: cached.rates,
+        pricingSource: cached.source ?? 'litellm-online',
+        pricingSyncedAt: cached.syncedAt ?? null,
+      });
+      return {
+        synced: true,
+        source: next.pricingSource ?? 'litellm-online',
+        syncedAt: next.pricingSyncedAt ?? null,
+        rates: next.modelPricingRates ?? cached.rates,
+      };
+    }
+
+    try {
+      const resp = await fetchImpl(LITELLM_PRICING_URL, {
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!resp.ok) {
+        throw new Error(`HTTP ${resp.status} fetching ${LITELLM_PRICING_URL}`);
+      }
+      const catalog = (await resp.json()) as Record<string, LiteLlmModelEntry>;
+      const rates = parseLiteLlmPricingCatalog(catalog);
+      const syncedAt = new Date().toISOString();
+      const source = 'litellm-online';
+
+      try {
+        fs.mkdirSync(this.state.dataDir, { recursive: true });
+        fs.writeFileSync(
+          this.pricingCachePath,
+          JSON.stringify({ source, syncedAt, url: LITELLM_PRICING_URL, rates }, null, 2),
+          'utf8',
+        );
+      } catch {
+        // non-fatal cache write failure
+      }
+
+      const saved = this.state.saveConfig({
+        modelPricingRates: rates,
+        pricingSource: source,
+        pricingSyncedAt: syncedAt,
+      });
+      return {
+        synced: true,
+        source: saved.pricingSource ?? source,
+        syncedAt: saved.pricingSyncedAt ?? syncedAt,
+        rates: saved.modelPricingRates ?? rates,
+      };
+    } catch (err) {
+      return {
+        synced: false,
+        source: cfg.pricingSource ?? 'builtin-verified',
+        syncedAt: cfg.pricingSyncedAt ?? null,
+        rates: cfg.modelPricingRates ?? DEFAULT_MODEL_PRICING_RATES,
+        error: (err as Error).message,
+      };
+    }
+  }
+
+  async ensureLivePricing(): Promise<void> {
+    if (process.env.VITEST) return;
+    const cfg = this.state.getConfig();
+    if (cfg.pricingSource === 'custom') return;
+    const age = cfg.pricingSyncedAt
+      ? Date.now() - Date.parse(cfg.pricingSyncedAt)
+      : Number.POSITIVE_INFINITY;
+    if (!cfg.pricingSyncedAt || age >= PRICING_CACHE_TTL_MS) {
+      await this.syncPricingOnline(false);
+    }
   }
 
   private loadCache(): TokenMetricsCacheFile {
@@ -920,6 +1085,8 @@ export class TokenMetricsService {
       cacheHits,
       cacheMisses,
       scanDurationMs: Date.now() - t0,
+      pricingSource: cfg.pricingSource ?? 'builtin-verified',
+      pricingSyncedAt: cfg.pricingSyncedAt ?? null,
       rulesBudget: cfg.tokenRulesBudget ?? DEFAULT_RULES_BUDGET,
       customizationsBudget: cfg.tokenCustomizationsBudget ?? DEFAULT_CUSTOMIZATIONS_BUDGET,
       totalLlmCalls,

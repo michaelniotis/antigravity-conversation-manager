@@ -13,10 +13,16 @@ import type {
 export const DEFAULT_RULES_BUDGET = 20000;
 export const DEFAULT_CUSTOMIZATIONS_BUDGET = 20000;
 export const DEFAULT_MODEL_PRICING_RATES: ModelPricingRate[] = [
-  { pattern: 'flash', inputPerMillionUsd: 0.15, outputPerMillionUsd: 0.6, thinkingPerMillionUsd: 0.6 },
-  { pattern: 'hydrogen', inputPerMillionUsd: 0.5, outputPerMillionUsd: 2.0, thinkingPerMillionUsd: 2.0 },
-  { pattern: 'pro', inputPerMillionUsd: 1.25, outputPerMillionUsd: 5.0, thinkingPerMillionUsd: 5.0 },
-  { pattern: '*', inputPerMillionUsd: 0.3, outputPerMillionUsd: 1.2, thinkingPerMillionUsd: 1.2 },
+  { pattern: 'flash-lite', inputPerMillionUsd: 0.3, outputPerMillionUsd: 2.5, thinkingPerMillionUsd: 2.5 },
+  { pattern: '3.8-flash-cyber', inputPerMillionUsd: 1.5, outputPerMillionUsd: 7.5, thinkingPerMillionUsd: 7.5 },
+  { pattern: '3.8-flash', inputPerMillionUsd: 0.75, outputPerMillionUsd: 3.75, thinkingPerMillionUsd: 3.75 },
+  { pattern: 'hydrogen', inputPerMillionUsd: 1.5, outputPerMillionUsd: 7.5, thinkingPerMillionUsd: 7.5 },
+  { pattern: 'flash', inputPerMillionUsd: 0.75, outputPerMillionUsd: 3.75, thinkingPerMillionUsd: 3.75 },
+  { pattern: 'pro', inputPerMillionUsd: 2.0, outputPerMillionUsd: 12.0, thinkingPerMillionUsd: 12.0 },
+  { pattern: 'claude-sonnet', inputPerMillionUsd: 3.0, outputPerMillionUsd: 15.0, thinkingPerMillionUsd: 15.0 },
+  { pattern: 'claude-opus', inputPerMillionUsd: 5.0, outputPerMillionUsd: 25.0, thinkingPerMillionUsd: 25.0 },
+  { pattern: 'claude-haiku', inputPerMillionUsd: 0.8, outputPerMillionUsd: 4.0, thinkingPerMillionUsd: 4.0 },
+  { pattern: '*', inputPerMillionUsd: 0.75, outputPerMillionUsd: 3.75, thinkingPerMillionUsd: 3.75 },
 ];
 
 function sanitizePositiveInt(val: unknown, fallback: number): number {
@@ -187,6 +193,12 @@ export class PluginStateStore {
         DEFAULT_CUSTOMIZATIONS_BUDGET,
       ),
       modelPricingRates: sanitizePricingRates(stored.modelPricingRates),
+      pricingSource:
+        typeof stored.pricingSource === 'string' && stored.pricingSource.trim()
+          ? stored.pricingSource.trim()
+          : 'builtin-verified',
+      pricingSyncedAt:
+        typeof stored.pricingSyncedAt === 'string' ? stored.pricingSyncedAt : null,
     };
   }
 
@@ -238,6 +250,14 @@ export class PluginStateStore {
         patch.modelPricingRates !== undefined
           ? sanitizePricingRates(patch.modelPricingRates)
           : current.modelPricingRates ?? DEFAULT_MODEL_PRICING_RATES,
+      pricingSource:
+        patch.pricingSource !== undefined
+          ? patch.pricingSource
+          : patch.modelPricingRates !== undefined
+            ? 'custom'
+            : current.pricingSource ?? 'builtin-verified',
+      pricingSyncedAt:
+        patch.pricingSyncedAt !== undefined ? patch.pricingSyncedAt : current.pricingSyncedAt ?? null,
     };
     writeJsonAtomic(this.configPath, next);
     return next;

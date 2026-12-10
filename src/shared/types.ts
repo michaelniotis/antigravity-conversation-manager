@@ -95,6 +95,8 @@ export interface PluginConfig {
   tokenRulesBudget?: number;
   tokenCustomizationsBudget?: number;
   modelPricingRates?: ModelPricingRate[];
+  pricingSource?: string;
+  pricingSyncedAt?: string | null;
 }
 
 export interface UnregisteredProjectFolder {
@@ -535,6 +537,8 @@ export interface TokenMetricsOverview {
   cacheHits: number;
   cacheMisses: number;
   scanDurationMs: number;
+  pricingSource?: string;
+  pricingSyncedAt?: string | null;
   rulesBudget: number;
   customizationsBudget: number;
   totalLlmCalls: number;
