@@ -40,6 +40,7 @@ import {
   type RewriteBrainLinksResult,
 } from './brainArtifacts.js';
 import { syncSidecarPathsForProject } from './scheduledTasks.js';
+import { getProjectArtifactsSubdir } from './projectArtifacts.js';
 import type { PluginStateStore } from '../state.js';
 
 interface RawProjectFile {
@@ -859,8 +860,14 @@ export class ProjectsConversationsService {
     }
 
     const markdown = lines.join('\n');
-    const vaultRoot = this.state?.getConfig().vaultRoot || getDefaultVaultRoot();
-    const exportsDir = path.join(vaultRoot, 'exports');
+    const cfg = this.state?.getConfig();
+    const useProjectArtifacts =
+      (cfg?.routeBackupsAndExportsToProject ?? true) &&
+      Boolean(conv.workspacePath && fs.existsSync(conv.workspacePath));
+    const vaultRoot = cfg?.vaultRoot || getDefaultVaultRoot();
+    const exportsDir = useProjectArtifacts
+      ? getProjectArtifactsSubdir(conv.workspacePath!, 'exports')
+      : path.join(vaultRoot, 'exports');
     fs.mkdirSync(exportsDir, { recursive: true });
     const slug = slugifyProjectName(conv.title).slice(0, 48) || 'conversation';
     const outputPath = path.join(exportsDir, `${slug}_${conv.id.slice(0, 8)}.md`);
@@ -1515,7 +1522,7 @@ export class ProjectsConversationsService {
         continue;
       }
       for (const entry of entries) {
-        if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+        if (!entry.isDirectory() || entry.name.startsWith('.') || entry.name.startsWith('_')) continue;
         if (skipNames.has(entry.name.toLowerCase())) continue;
         const fullPath = path.resolve(rootDir, entry.name);
         const key = fullPath.toLowerCase();

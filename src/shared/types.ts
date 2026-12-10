@@ -1,4 +1,4 @@
-export const APP_VERSION = '1.1.0';
+export const APP_VERSION = '1.2.0';
 
 export type TabId =
   | 'dashboard'
@@ -97,6 +97,7 @@ export interface PluginConfig {
   modelPricingRates?: ModelPricingRate[];
   pricingSource?: string;
   pricingSyncedAt?: string | null;
+  routeBackupsAndExportsToProject?: boolean;
 }
 
 export interface UnregisteredProjectFolder {
@@ -555,4 +556,23 @@ export interface TokenMetricsOverview {
   topTools: ToolUsageMetric[];
   customizationBudget: CustomizationBudgetSnapshot;
   conversations: ConversationTokenDetail[];
+}
+
+export interface ProjectArtifactsSyncItem {
+  projectId: string;
+  projectName: string;
+  workspacePath: string;
+  artifactsRoot: string;
+  junctionsCreated: number;
+  junctionsExisting: number;
+  staleJunctionsRemoved: number;
+  movedBackups: number;
+  gitignoreUpdated: boolean;
+}
+
+export interface ProjectArtifactsSyncResult {
+  syncedProjects: ProjectArtifactsSyncItem[];
+  totalJunctionsCreated: number;
+  totalMovedBackups: number;
+  warnings: string[];
 }

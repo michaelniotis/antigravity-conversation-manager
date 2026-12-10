@@ -13,6 +13,7 @@ import {
   GitFork,
   HardDriveDownload,
   History,
+  Layers,
   MessageSquarePlus,
   Pencil,
   Pin,
@@ -146,6 +147,7 @@ interface ProjectsTabProps {
   onJumpToArtifacts: (conversationId: string, projectId: string) => void;
   onJumpToTree?: (scopeKind: 'workspace' | 'conversation', targetId: string) => void;
   onJumpToScheduled?: (sidecarId: string) => void;
+  onSyncProjectArtifacts?: (projectId?: string) => Promise<void>;
   onSearchTranscripts?: (query: string, projectId?: string) => Promise<TranscriptSearchMatch[]>;
   onExportConversationMarkdown?: (conversationId: string) => Promise<void>;
   onOpenFile?: (filePath: string) => Promise<void>;
@@ -214,6 +216,7 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
   onJumpToArtifacts,
   onJumpToTree,
   onJumpToScheduled,
+  onSyncProjectArtifacts,
   onSearchTranscripts,
   onExportConversationMarkdown,
   onOpenFile,
@@ -532,6 +535,16 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
           <div className="card-header">
             <span>Projects ({projects.length})</span>
             <div className="toolbar">
+              {onSyncProjectArtifacts && (
+                <button
+                  className="btn sm"
+                  disabled={busy}
+                  title="Organize reflected .artifacts/{brain,exports,backups} folders inside every registered project"
+                  onClick={() => void onSyncProjectArtifacts()}
+                >
+                  <Layers size={12} /> Sync .artifacts/
+                </button>
+              )}
               <button
                 className="btn sm"
                 onClick={() => setShowBackupsModal(true)}
@@ -815,6 +828,16 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                     onClick={() => onJumpToTree('workspace', selectedProject.id)}
                   >
                     <FolderTree size={12} /> Folder Tree
+                  </button>
+                )}
+                {!selectedProject.isVirtual && selectedProject.workspacePaths[0] && onSyncProjectArtifacts && (
+                  <button
+                    className="btn sm"
+                    disabled={busy}
+                    title="Sync .artifacts/{brain,exports,backups} for this project"
+                    onClick={() => void onSyncProjectArtifacts(selectedProject.id)}
+                  >
+                    <Layers size={12} /> Sync .artifacts/
                   </button>
                 )}
                 <button

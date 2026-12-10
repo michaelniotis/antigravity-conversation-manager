@@ -199,6 +199,10 @@ export class PluginStateStore {
           : 'builtin-verified',
       pricingSyncedAt:
         typeof stored.pricingSyncedAt === 'string' ? stored.pricingSyncedAt : null,
+      routeBackupsAndExportsToProject:
+        typeof stored.routeBackupsAndExportsToProject === 'boolean'
+          ? stored.routeBackupsAndExportsToProject
+          : true,
     };
   }
 
@@ -258,6 +262,10 @@ export class PluginStateStore {
             : current.pricingSource ?? 'builtin-verified',
       pricingSyncedAt:
         patch.pricingSyncedAt !== undefined ? patch.pricingSyncedAt : current.pricingSyncedAt ?? null,
+      routeBackupsAndExportsToProject:
+        patch.routeBackupsAndExportsToProject !== undefined
+          ? patch.routeBackupsAndExportsToProject
+          : current.routeBackupsAndExportsToProject ?? true,
     };
     writeJsonAtomic(this.configPath, next);
     return next;
@@ -323,6 +331,10 @@ export class PluginStateStore {
     const existing = this.getBackups().filter((r) => r.id !== record.id);
     existing.unshift(record);
     writeJsonAtomic(this.backupsPath, existing);
+  }
+
+  replaceBackups(records: BackupRecord[]): void {
+    writeJsonAtomic(this.backupsPath, records);
   }
 
   getReboundProjects(): Record<string, string> {

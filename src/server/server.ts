@@ -35,6 +35,7 @@ import { BackupManagerService } from './services/backupManager.js';
 import { FolderTreeService } from './services/folderTree.js';
 import { ScheduledTasksService } from './services/scheduledTasks.js';
 import { TokenMetricsService } from './services/tokenMetrics.js';
+import { ProjectArtifactsService } from './services/projectArtifacts.js';
 
 export const APP_URI = 'ui://conversation-manager/app.html';
 
@@ -108,6 +109,7 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
   const folderTreeService = new FolderTreeService(paths, state, projectsService);
   const scheduledService = new ScheduledTasksService(paths);
   const tokenMetricsService = new TokenMetricsService(paths, state);
+  const projectArtifactsService = new ProjectArtifactsService(paths, state);
 
   const server = new McpServer({
     name: 'conversation-manager',
@@ -1158,6 +1160,7 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
         ensureDirPath: z.string().optional(),
         lsAddress: z.string().optional(),
         lsCsrfToken: z.string().optional(),
+        routeBackupsAndExportsToProject: z.boolean().optional(),
         tokenRulesBudget: z.number().int().min(1000).max(10_000_000).optional(),
         tokenCustomizationsBudget: z.number().int().min(1000).max(10_000_000).optional(),
         modelPricingRates: z
@@ -1233,6 +1236,7 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
         workspaceBookmarks: args.workspaceBookmarks,
         writeArchivedMarkers: args.writeArchivedMarkers,
         customDirectories: args.customDirectories,
+        routeBackupsAndExportsToProject: args.routeBackupsAndExportsToProject,
         tokenRulesBudget: args.tokenRulesBudget,
         tokenCustomizationsBudget: args.tokenCustomizationsBudget,
         modelPricingRates: args.modelPricingRates,
@@ -1815,6 +1819,7 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
         tokenOverview,
         args.format ?? 'csv',
         args.saveToVault ?? true,
+        args.workspacePath ?? undefined,
       );
       return {
         content: [
@@ -1826,6 +1831,43 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
           },
         ],
         structuredContent: result,
+      };
+    },
+  );
+
+  registerAppTool(
+    server,
+    'sync_project_artifacts',
+    {
+      title: 'Sync Reflected Per-Project .artifacts Folders',
+      description:
+        'Organizes reflected .artifacts/{brain,exports,backups} folders inside each registered project workspace, creates live brain junctions, updates .gitignore in git repos, and optionally relocates existing backups.',
+      inputSchema: {
+        projectId: z.string().optional(),
+        relocateExistingBackups: z.boolean().optional(),
+      },
+      _meta: {
+        ui: { resourceUri: APP_URI },
+      },
+    },
+    async (args) => {
+      const { projects, conversations } = await projectsService.listProjectsAndConversations({
+        includeArchived: true,
+      });
+      const result = projectArtifactsService.syncProjectArtifacts(projects, conversations, {
+        projectId: args.projectId,
+        relocateExistingBackups: args.relocateExistingBackups ?? true,
+      });
+      return {
+        content: [
+          {
+            type: 'text',
+            text: `Synced .artifacts/ across ${result.syncedProjects.length} project(s): ${result.totalJunctionsCreated} junction(s) created, ${result.totalMovedBackups} backup(s) relocated.`,
+          },
+        ],
+        structuredContent: {
+          result,
+        },
       };
     },
   );
@@ -1842,5 +1884,6 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
     folderTreeService,
     scheduledService,
     tokenMetricsService,
+    projectArtifactsService,
   };
 }

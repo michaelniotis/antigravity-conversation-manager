@@ -24,6 +24,7 @@ import { BackupManagerService } from '../src/server/services/backupManager.js';
 import { FolderTreeService, formatAsciiFolderTree } from '../src/server/services/folderTree.js';
 import { ScheduledTasksService, buildScheduleArgs, parseScheduleArgs } from '../src/server/services/scheduledTasks.js';
 import { TokenMetricsService, parseLiteLlmPricingCatalog } from '../src/server/services/tokenMetrics.js';
+import { ProjectArtifactsService } from '../src/server/services/projectArtifacts.js';
 import { AMIGA_TRACKS } from '../src/app/assets/tracks.js';
 import { DROP_THE_PANIC_MOD_BASE64 } from '../src/app/assets/dropThePanicTrack.js';
 import { IMPLODER_XM_BASE64 } from '../src/app/assets/imploderTrack.js';
@@ -2034,5 +2035,67 @@ describe('TokenMetricsService (Trajectory telemetry, mtime cache, customization 
     expect(resFail.synced).toBe(false);
     expect(resFail.error).toContain('offline timeout');
     expect(resFail.rates.length).toBeGreaterThan(0);
+  });
+});
+
+describe('ProjectArtifactsService (_shared skip, reflected .artifacts/ junctions, .gitignore & backup routing)', () => {
+  it('skips _shared in unregistered scan, creates .artifacts junctions, updates .gitignore, and routes backups/exports into project .artifacts/', async () => {
+    const env = createFixtureEnv();
+    const svc = new ProjectsConversationsService(env.paths, env.state);
+    const backupSvc = new BackupManagerService(env.paths, env.state, svc);
+    const paSvc = new ProjectArtifactsService(env.paths, env.state);
+
+    const cfg = env.state.getConfig();
+    fs.mkdirSync(path.join(cfg.projectsRoot, '_shared', 'platform-tools'), { recursive: true });
+    const projDir = path.join(cfg.projectsRoot, 'SampleGitProj');
+    fs.mkdirSync(path.join(projDir, '.git'), { recursive: true });
+    fs.writeFileSync(path.join(projDir, '.gitignore'), 'dist/\n', 'utf8');
+
+    const proj = svc.createProject({ name: 'SampleGitProj', folderPath: projDir });
+
+    // _shared must never appear as an unregistered project folder
+    const unreg = svc.scanUnregisteredProjectFolders(cfg.projectsRoot);
+    expect(unreg.some((u) => u.name === '_shared')).toBe(false);
+
+    // Rebind env.convId into SampleGitProj & create a legacy flat backup first
+    const db = new DatabaseSync(env.paths.summariesDb);
+    db.prepare('UPDATE conversation_summaries SET project_id = ? WHERE conversation_id = ?').run(
+      proj.id,
+      env.convId,
+    );
+    db.close();
+
+    // Disable routing temporarily to simulate a legacy flat backup in Backups/conversations/
+    env.state.saveConfig({ routeBackupsAndExportsToProject: false });
+    const flatBackup = await backupSvc.backupConversation({ conversationId: env.convId, format: 'zip' });
+    expect(flatBackup.archivePath.startsWith(cfg.backupRoot)).toBe(true);
+
+    // Re-enable routing & sync .artifacts/
+    env.state.saveConfig({ routeBackupsAndExportsToProject: true });
+    const { projects, conversations } = await svc.listProjectsAndConversations({ includeArchived: true });
+    const syncRes = paSvc.syncProjectArtifacts(projects, conversations, { relocateExistingBackups: true });
+
+    expect(syncRes.syncedProjects).toHaveLength(1);
+    expect(syncRes.totalJunctionsCreated).toBe(1);
+    expect(syncRes.totalMovedBackups).toBe(1);
+    expect(syncRes.syncedProjects[0].gitignoreUpdated).toBe(true);
+
+    const gitignore = fs.readFileSync(path.join(projDir, '.gitignore'), 'utf8');
+    expect(gitignore).toContain('.artifacts/');
+
+    // Relocated backup lives inside projDir/.artifacts/backups and manifest points there
+    const relocatedPath = env.state.getBackups().find((b) => b.id === flatBackup.id)?.archivePath;
+    expect(relocatedPath).toContain(path.join(projDir, '.artifacts', 'backups'));
+    expect(relocatedPath && fs.existsSync(relocatedPath)).toBe(true);
+
+    // Junction points to live brain dir & new export routes into .artifacts/exports/
+    const brainSubdir = path.join(projDir, '.artifacts', 'brain');
+    const brainLinks = fs.readdirSync(brainSubdir);
+    expect(brainLinks).toHaveLength(1);
+    expect(fs.existsSync(path.join(brainSubdir, brainLinks[0], 'plan.md'))).toBe(true);
+
+    const exported = await svc.exportConversationMarkdown(env.convId);
+    expect(exported.outputPath).toContain(path.join(projDir, '.artifacts', 'exports'));
+    expect(fs.existsSync(exported.outputPath)).toBe(true);
   });
 });

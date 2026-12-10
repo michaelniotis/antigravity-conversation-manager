@@ -8,6 +8,7 @@ import type { BackupFormat, BackupRecord, ConversationEntry } from '../../shared
 import { type GeminiPaths, slugifyProjectName } from '../paths.js';
 import type { PluginStateStore } from '../state.js';
 import type { ProjectsConversationsService } from './projectsConversations.js';
+import { getProjectArtifactsSubdir } from './projectArtifacts.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -172,9 +173,16 @@ export class BackupManagerService {
       throw new Error(`Conversation not found: ${params.conversationId}`);
     }
 
+    const cfg = this.state.getConfig();
+    const useProjectArtifacts =
+      !params.outputDir?.trim() &&
+      (cfg.routeBackupsAndExportsToProject ?? true) &&
+      Boolean(conv.workspacePath && fs.existsSync(conv.workspacePath));
     const backupRoot = params.outputDir?.trim()
       ? path.resolve(params.outputDir.trim())
-      : path.join(this.state.getConfig().backupRoot, 'conversations');
+      : useProjectArtifacts
+        ? getProjectArtifactsSubdir(conv.workspacePath!, 'backups')
+        : path.join(cfg.backupRoot, 'conversations');
     const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
     const slug = slugifyProjectName(conv.title).slice(0, 48);
     const ext = format === 'zip' ? 'zip' : 'tar.gz';
@@ -243,9 +251,17 @@ export class BackupManagerService {
     }
 
     const projConversations = conversations.filter((c) => c.projectId === params.projectId);
+    const cfg = this.state.getConfig();
+    const projWs = project.workspacePaths[0];
+    const useProjectArtifacts =
+      !params.outputDir?.trim() &&
+      (cfg.routeBackupsAndExportsToProject ?? true) &&
+      Boolean(projWs && fs.existsSync(projWs));
     const backupRoot = params.outputDir?.trim()
       ? path.resolve(params.outputDir.trim())
-      : path.join(this.state.getConfig().backupRoot, 'projects');
+      : useProjectArtifacts
+        ? getProjectArtifactsSubdir(projWs!, 'backups')
+        : path.join(cfg.backupRoot, 'projects');
     const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
     const slug = slugifyProjectName(project.name).slice(0, 48);
     const ext = format === 'zip' ? 'zip' : 'tar.gz';

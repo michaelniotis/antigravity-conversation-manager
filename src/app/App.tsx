@@ -25,6 +25,7 @@ import type {
   FolderTreeResult,
   FolderTreeScopeKind,
   OpenManagerPayload,
+  ProjectArtifactsSyncResult,
   ProjectSummary,
   TabId,
   TokenMetricsOverview,
@@ -1168,6 +1169,25 @@ export const App: React.FC = () => {
             onJumpToScheduled={(sidecarId) =>
               handleNavigate('scheduled', { scheduledSidecarId: sidecarId })
             }
+            onSyncProjectArtifacts={async (projectId) => {
+              setBusy(true);
+              try {
+                const res = await callAppTool<{ result?: ProjectArtifactsSyncResult }>(
+                  'sync_project_artifacts',
+                  { projectId, relocateExistingBackups: true },
+                );
+                const r = res?.result;
+                setToast({
+                  kind: 'success',
+                  text: `Synced .artifacts/ for ${r?.syncedProjects.length ?? 0} project(s) (${r?.totalJunctionsCreated ?? 0} junction(s) created, ${r?.totalMovedBackups ?? 0} backup(s) relocated).`,
+                });
+                await refreshAll({ tab: 'projects' });
+              } catch (err) {
+                setToast({ kind: 'danger', text: (err as Error).message });
+              } finally {
+                setBusy(false);
+              }
+            }}
             onSearchTranscripts={async (query, projectId) => {
               const res = await callAppTool<{ matches?: TranscriptSearchMatch[] }>(
                 'app_search_transcripts',

@@ -15,6 +15,7 @@ import type {
   ToolUsageMetric,
 } from '../../shared/types.js';
 import { createSqliteBackup, type GeminiPaths } from '../paths.js';
+import { getProjectArtifactsSubdir } from './projectArtifacts.js';
 import {
   DEFAULT_CUSTOMIZATIONS_BUDGET,
   DEFAULT_MODEL_PRICING_RATES,
@@ -1209,6 +1210,7 @@ export class TokenMetricsService {
     overview: TokenMetricsOverview,
     format: 'csv' | 'json',
     saveToVault = true,
+    workspacePath?: string | null,
   ): { format: 'csv' | 'json'; content: string; savedPath: string | null } {
     let content = '';
     if (format === 'json') {
@@ -1260,7 +1262,13 @@ export class TokenMetricsService {
 
     let savedPath: string | null = null;
     if (saveToVault) {
-      const exportsDir = path.join(this.state.getConfig().vaultRoot, 'exports');
+      const cfg = this.state.getConfig();
+      const useProjectArtifacts =
+        (cfg.routeBackupsAndExportsToProject ?? true) &&
+        Boolean(workspacePath && fs.existsSync(workspacePath));
+      const exportsDir = useProjectArtifacts
+        ? getProjectArtifactsSubdir(workspacePath!, 'exports')
+        : path.join(cfg.vaultRoot, 'exports');
       fs.mkdirSync(exportsDir, { recursive: true });
       const ts = new Date().toISOString().replace(/[:.]/g, '-');
       savedPath = path.join(exportsDir, `token-metrics-${ts}.${format}`);
