@@ -27,7 +27,9 @@ import {
   slugifyProjectName,
 } from '../paths.js';
 import {
+  collectProjectConversationIds,
   countProtoCacheHits,
+  patchConversationStepBlobs,
   patchConversationSummaryProto,
   patchTrajectoryDbFiles,
   pruneSummariesProtoFile,
@@ -1676,6 +1678,26 @@ export class ProjectsConversationsService {
         syncProjectWorkspaceUriInDbs(this.paths, params.projectId, finalUri);
         if (oldPath) {
           syncSidecarPathsForProject(this.paths, params.projectId, oldPath, finalFolder);
+          const projConvIds = collectProjectConversationIds(this.paths, params.projectId);
+          if (projConvIds.length > 0) {
+            patchConversationStepBlobs(
+              this.paths,
+              [{ oldPath, newPath: finalFolder }],
+              { conversationIds: projConvIds, backup: true },
+            );
+            for (const cid of projConvIds) {
+              for (const bRoot of [this.paths.brainDir, this.paths.cliBrainDir]) {
+                const cBrain = path.join(bRoot, cid);
+                if (fs.existsSync(cBrain)) {
+                  rewriteBrainMarkdownLinks(cBrain, {
+                    oldWorkspacePath: oldPath,
+                    targetWorkspacePath: finalFolder,
+                    backup: true,
+                  });
+                }
+              }
+            }
+          }
         }
 
         if (this.state) {

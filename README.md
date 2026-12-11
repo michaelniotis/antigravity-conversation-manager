@@ -5,7 +5,7 @@
 An MCP App plugin for **Google Antigravity** to inspect, organize, migrate, back up, and clean Antigravity projects, conversations, transcripts, skill junctions, and heavy workspace artifacts — with an interactive webview UI inside Antigravity and structured tools for the agent.
 
 > **Repository:** <https://github.com/michaelniotis/antigravity-conversation-manager>  
-> **Latest Release:** [`v1.2.0`](https://github.com/michaelniotis/antigravity-conversation-manager/releases/tag/v1.2.0) &bull; [**Download `conversation-manager-bundle.zip`**](https://github.com/michaelniotis/antigravity-conversation-manager/releases/download/v1.2.0/conversation-manager-bundle.zip)  
+> **Latest Release:** [`v1.2.1`](https://github.com/michaelniotis/antigravity-conversation-manager/releases/tag/v1.2.1) &bull; [**Download `conversation-manager-bundle.zip`**](https://github.com/michaelniotis/antigravity-conversation-manager/releases/download/v1.2.1/conversation-manager-bundle.zip)  
 > **Author:** [Michael Niotis](https://github.com/michaelniotis) &bull; **License:** [GNU GPLv3](LICENSE)
 
 ---
@@ -63,7 +63,7 @@ An MCP App plugin for **Google Antigravity** to inspect, organize, migrate, back
 ### Option A: Quick Install from GitHub Release (No Build Required)
 
 1. Verify **Node.js `22.5+`** is installed on your machine and available on `PATH` (required for built-in `node:sqlite`).
-2. Download **`conversation-manager-bundle.zip`** directly from the [Latest Release (`v1.2.0`)](https://github.com/michaelniotis/antigravity-conversation-manager/releases/download/v1.2.0/conversation-manager-bundle.zip) (or the [v1.2.0 Release page](https://github.com/michaelniotis/antigravity-conversation-manager/releases/tag/v1.2.0)).
+2. Download **`conversation-manager-bundle.zip`** directly from the [Latest Release (`v1.2.1`)](https://github.com/michaelniotis/antigravity-conversation-manager/releases/download/v1.2.1/conversation-manager-bundle.zip) (or the [v1.2.1 Release page](https://github.com/michaelniotis/antigravity-conversation-manager/releases/tag/v1.2.1)).
    - The portable zip contains just **4 self-contained files** (`plugin.json`, `mcp_config.json`, `server.mjs` with all dependencies & gzipped UI embedded, and `assets/logo.svg`). No `npm install` or `node_modules` is required.
 3. Extract directly into your Antigravity global plugins directory (`plugin.json` must sit directly inside `conversation-manager/`, not nested in an extra folder):
 
@@ -127,6 +127,8 @@ Plugin state is persisted separately in `${PLUGIN_DATA}` (`--data-dir=${PLUGIN_D
 | `backup_storage_item` | Create a `.zip` or `.tar.gz` backup archive of a conversation or project |
 | `rename_update_project` | Rename a project and optionally rebind/migrate its workspace folder path |
 | `clean_garbage` | Scan (`dryRun`) or purge dead `0 B` stubs across SQLite + `agyhub_summaries_proto.pb`, dead locks, stale backups, and optional orphans |
+| `sync_project_artifacts` | Organize reflected `.artifacts/{brain,exports,backups}` folders with live NTFS junctions inside each registered project |
+| `repair_legacy_links` | Losslessly rewrite legacy workspace paths across chat step protobuf DBs, `brain/*.md` artifacts, transcripts, workspace files, and global skills |
 
 ### App-Only UI Tools (10)
 Used internally by the embedded React frontend over the `@modelcontextprotocol/ext-apps` bridge: `app_refresh_all`, `app_preview_transcript`, `app_manage_conversation`, `app_bulk_conversations`, `app_set_vault_config`, `app_manage_config`, `app_manage_backups`, `app_delete_project`, `app_manage_vault_skills`, and `app_scan_artifacts`.

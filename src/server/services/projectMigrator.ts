@@ -8,8 +8,9 @@ import {
   isPathInside,
   pathToFolderUri,
 } from '../paths.js';
-import { syncProjectWorkspaceUriInDbs } from '../protoPatch.js';
+import { patchConversationStepBlobs, syncProjectWorkspaceUriInDbs } from '../protoPatch.js';
 import type { PluginStateStore } from '../state.js';
+import { rewriteBrainMarkdownLinks } from './brainArtifacts.js';
 import type { ProjectsConversationsService } from './projectsConversations.js';
 import { syncSidecarPathsForProject } from './scheduledTasks.js';
 
@@ -296,6 +297,23 @@ export class ProjectMigratorService {
     // Sync workspace_uris, raw_summary protobuf & trajectory_metadata_blob (with rotated .bak first)
     syncProjectWorkspaceUriInDbs(this.paths, params.projectId, newFolderUri);
     syncSidecarPathsForProject(this.paths, params.projectId, sourceResolved, targetResolved);
+    const convIds = conversations.map((c) => c.id);
+    if (convIds.length > 0) {
+      patchConversationStepBlobs(
+        this.paths,
+        [{ oldPath: sourceResolved, newPath: targetResolved }],
+        { conversationIds: convIds, backup: true },
+      );
+      for (const conv of conversations) {
+        if (conv.brainPath && fs.existsSync(conv.brainPath)) {
+          rewriteBrainMarkdownLinks(conv.brainPath, {
+            oldWorkspacePath: sourceResolved,
+            targetWorkspacePath: targetResolved,
+            backup: true,
+          });
+        }
+      }
+    }
 
     // Update workspace bookmarks
     const config = this.state.getConfig();

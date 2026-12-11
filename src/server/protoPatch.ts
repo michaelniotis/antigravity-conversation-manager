@@ -1,7 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import type { PathRewriteRule } from '../shared/types.js';
 import { createSqliteBackup, type GeminiPaths } from './paths.js';
+import { createPathRewriter } from './pathRewrite.js';
 
 interface WireField {
   field: number;
@@ -41,7 +43,7 @@ function readVarint(buf: Buffer, offset: number): { value: bigint; next: number 
   throw new Error('Truncated protobuf varint');
 }
 
-function decodeWireFields(buf: Buffer): WireField[] {
+export function decodeWireFields(buf: Buffer): WireField[] {
   const fields: WireField[] = [];
   let pos = 0;
   while (pos < buf.length) {
@@ -248,6 +250,32 @@ export function patchTrajectoryDbFiles(
     }
   }
   return updated;
+}
+
+export function collectProjectConversationIds(
+  paths: Pick<GeminiPaths, 'summariesDb' | 'cliSummariesDb'>,
+  projectId: string,
+): string[] {
+  const ids = new Set<string>();
+  for (const dbPath of [paths.summariesDb, paths.cliSummariesDb]) {
+    if (!fs.existsSync(dbPath)) continue;
+    try {
+      const ro = new DatabaseSync(dbPath, { readOnly: true });
+      try {
+        const rows = ro
+          .prepare('SELECT conversation_id FROM conversation_summaries WHERE project_id = ?')
+          .all(projectId) as Array<{ conversation_id: string }>;
+        for (const r of rows) {
+          if (r.conversation_id) ids.add(r.conversation_id);
+        }
+      } finally {
+        ro.close();
+      }
+    } catch {
+      // ignore locked/missing db
+    }
+  }
+  return Array.from(ids);
 }
 
 /**
@@ -477,4 +505,320 @@ export function updateHubSummariesProto(
   } catch {
     return { updated: 0 };
   }
+}
+
+function isValidUtf8NoNul(payload: Buffer): boolean {
+  if (payload.length === 0 || payload.includes(0)) return false;
+  const str = payload.toString('utf8');
+  return Buffer.from(str, 'utf8').equals(payload);
+}
+
+function isStrictPrintableUtf8(payload: Buffer): boolean {
+  if (!isValidUtf8NoNul(payload)) return false;
+  const str = payload.toString('utf8');
+  return !/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(str);
+}
+
+/**
+ * Losslessly walks a serialized protobuf message and rewrites every UTF-8 leaf string
+ * via `replaceStr`, recalculating exact varint byte lengths on every modified parent envelope.
+ * Returns `{ buf, changed }` where `buf` is verified to re-parse cleanly via `decodeWireFields`.
+ */
+export function rewriteProtoStringsRecursive(
+  buf: Buffer,
+  replaceStr: (s: string) => string,
+  maxDepth = 24,
+  mayMatch?: (s: string) => boolean,
+): { buf: Buffer; changed: boolean } {
+  if (buf.length === 0 || maxDepth <= 0) {
+    return { buf, changed: false };
+  }
+  if (mayMatch && !mayMatch(buf.toString('utf8'))) {
+    return { buf, changed: false };
+  }
+
+  let fields: WireField[];
+  try {
+    fields = decodeWireFields(buf);
+  } catch {
+    return { buf, changed: false };
+  }
+
+  let anyChanged = false;
+  const nextFields: WireField[] = fields.map((f) => {
+    if (f.wireType !== 2 || !f.lenBytes || f.lenBytes.length === 0) {
+      return f;
+    }
+
+    const payload = f.lenBytes;
+    if (mayMatch && !mayMatch(payload.toString('utf8'))) {
+      return f;
+    }
+
+    // 1. Check whether payload parses cleanly as a nested protobuf submessage.
+    let parsedAsProto = false;
+    if (maxDepth > 1) {
+      try {
+        decodeWireFields(payload);
+        parsedAsProto = true;
+      } catch {
+        parsedAsProto = false;
+      }
+    }
+
+    if (parsedAsProto) {
+      const nested = rewriteProtoStringsRecursive(payload, replaceStr, maxDepth - 1, mayMatch);
+      if (nested.changed) {
+        anyChanged = true;
+        return { ...f, lenBytes: nested.buf };
+      }
+      // Never flatten a binary protobuf submessage into a leaf string;
+      // only fall back to leaf replacement if it has zero non-whitespace control bytes.
+      if (!isStrictPrintableUtf8(payload)) {
+        return f;
+      }
+    } else {
+      // Provably NOT a protobuf message -> any valid NUL-free UTF-8 payload (including
+      // terminal outputs with ANSI ESC / literal U+FFFD / Ctrl-Z) is a safe leaf string.
+      if (!isValidUtf8NoNul(payload)) {
+        return f;
+      }
+    }
+
+    const orig = payload.toString('utf8');
+    const replaced = replaceStr(orig);
+    if (replaced !== orig) {
+      anyChanged = true;
+      return { ...f, lenBytes: Buffer.from(replaced, 'utf8') };
+    }
+
+    return f;
+  });
+
+  if (!anyChanged) {
+    return { buf, changed: false };
+  }
+
+  const nextBuf = encodeWireFields(nextFields);
+  // Safety gate: guarantee resulting buffer parses cleanly as valid protobuf wire format
+  decodeWireFields(nextBuf);
+  return { buf: nextBuf, changed: true };
+}
+
+export interface PatchStepBlobsOptions {
+  conversationIds?: string[];
+  excludeConversationIds?: string[];
+  backup?: boolean;
+  dryRun?: boolean;
+}
+
+export interface PatchStepBlobsResult {
+  dbsScanned: number;
+  dbsPatched: number;
+  blobsUpdated: number;
+  replacements: number;
+  patchedDbPaths: string[];
+  warnings: string[];
+}
+
+const STEP_BLOB_COLUMNS = [
+  'step_payload',
+  'render_info',
+  'metadata',
+  'task_details',
+  'error_details',
+  'permissions',
+] as const;
+
+/**
+ * Losslessly rewrites legacy path references inside per-conversation SQLite `steps` protobuf blobs
+ * (`step_payload`, `render_info`, `metadata`, `task_details`, `error_details`, `permissions`)
+ * and `trajectory_metadata_blob` across GUI and CLI conversation DBs.
+ * Creates rotated `.bak-*` snapshots before mutating each DB and runs updates in a single transaction.
+ */
+export function patchConversationStepBlobs(
+  paths: Pick<GeminiPaths, 'conversationsDir' | 'cliConversationsDir'>,
+  rules: PathRewriteRule[],
+  opts: PatchStepBlobsOptions = {},
+): PatchStepBlobsResult {
+  const result: PatchStepBlobsResult = {
+    dbsScanned: 0,
+    dbsPatched: 0,
+    blobsUpdated: 0,
+    replacements: 0,
+    patchedDbPaths: [],
+    warnings: [],
+  };
+
+  if (rules.length === 0) return result;
+  const rewriter = createPathRewriter(rules);
+
+  const includeSet = opts.conversationIds
+    ? new Set(opts.conversationIds.map((id) => id.toLowerCase()))
+    : null;
+  const excludeSet = new Set(
+    (opts.excludeConversationIds ?? []).map((id) => id.toLowerCase()),
+  );
+  const dryRun = opts.dryRun === true;
+  const shouldBackup = opts.backup !== false;
+
+  const dbTargets: string[] = [];
+  for (const dir of [paths.conversationsDir, paths.cliConversationsDir]) {
+    if (!dir || !fs.existsSync(dir)) continue;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.db')) continue;
+      const convId = entry.name.slice(0, -3).toLowerCase();
+      if (includeSet && !includeSet.has(convId)) continue;
+      if (excludeSet.has(convId)) continue;
+      dbTargets.push(path.join(dir, entry.name));
+    }
+  }
+
+  for (const dbPath of dbTargets) {
+    result.dbsScanned += 1;
+    let stepUpdates: Array<{ rowId: number | bigint; col: string; data: Buffer }> = [];
+    let metaUpdates: Array<{ id: string; data: Buffer }> = [];
+    let pkCol = 'rowid';
+    let dbReplacements = 0;
+
+    try {
+      const ro = new DatabaseSync(dbPath, { readOnly: true });
+      try {
+        // 1. Inspect `steps` table
+        const tables = ro
+          .prepare("SELECT name FROM sqlite_master WHERE type='table'")
+          .all() as Array<{ name: string }>;
+        const tableNames = new Set(tables.map((t) => t.name));
+
+        if (tableNames.has('steps')) {
+          const colsInfo = ro.prepare('PRAGMA table_info(steps)').all() as Array<{
+            name: string;
+            pk: number;
+          }>;
+          const colNames = new Set(colsInfo.map((c) => c.name));
+          const pkEntry = colsInfo.find((c) => c.pk === 1);
+          pkCol = pkEntry?.name || 'rowid';
+
+          const targetCols = STEP_BLOB_COLUMNS.filter((c) => colNames.has(c));
+          if (targetCols.length > 0) {
+            const selectSql = `SELECT ${pkCol} AS __pk, ${targetCols.join(', ')} FROM steps`;
+            const rows = ro.prepare(selectSql).all() as Array<Record<string, unknown>>;
+            for (const row of rows) {
+              const rowKey = row.__pk as number | bigint;
+              for (const col of targetCols) {
+                const rawVal = row[col];
+                if (!rawVal || !(rawVal instanceof Uint8Array) || rawVal.length === 0) continue;
+                const origBuf = Buffer.from(rawVal);
+                // Fast pre-check before decoding protobuf wire tree
+                if (!rewriter.mayMatch(origBuf.toString('utf8'))) continue;
+                let colRepls = 0;
+                const patched = rewriteProtoStringsRecursive(
+                  origBuf,
+                  (s) => {
+                    const r = rewriter(s);
+                    colRepls += r.replacements;
+                    return r.text;
+                  },
+                  24,
+                  rewriter.mayMatch,
+                );
+                if (patched.changed) {
+                  stepUpdates.push({ rowId: rowKey, col, data: patched.buf });
+                  dbReplacements += colRepls;
+                }
+              }
+            }
+          }
+        }
+
+        // 2. Inspect `trajectory_metadata_blob` table if present
+        if (tableNames.has('trajectory_metadata_blob')) {
+          const metaRows = ro
+            .prepare('SELECT id, data FROM trajectory_metadata_blob')
+            .all() as Array<{ id: string; data?: Uint8Array | null }>;
+          for (const mr of metaRows) {
+            if (!mr.data || mr.data.length === 0) continue;
+            const origBuf = Buffer.from(mr.data);
+            if (!rewriter.mayMatch(origBuf.toString('utf8'))) continue;
+            let metaRepls = 0;
+            const patched = rewriteProtoStringsRecursive(
+              origBuf,
+              (s) => {
+                const r = rewriter(s);
+                metaRepls += r.replacements;
+                return r.text;
+              },
+              24,
+              rewriter.mayMatch,
+            );
+            if (patched.changed) {
+              metaUpdates.push({ id: mr.id, data: patched.buf });
+              dbReplacements += metaRepls;
+            }
+          }
+        }
+      } finally {
+        ro.close();
+      }
+
+      const totalDbBlobs = stepUpdates.length + metaUpdates.length;
+      if (totalDbBlobs === 0) continue;
+
+      if (!dryRun) {
+        if (shouldBackup) {
+          createSqliteBackup(dbPath, 3);
+        }
+        const rw = new DatabaseSync(dbPath);
+        try {
+          rw.exec('PRAGMA busy_timeout = 3000;');
+          rw.exec('BEGIN;');
+          const stmtCache = new Map<string, ReturnType<DatabaseSync['prepare']>>();
+          for (const upd of stepUpdates) {
+            let stmt = stmtCache.get(upd.col);
+            if (!stmt) {
+              stmt = rw.prepare(`UPDATE steps SET ${upd.col} = ? WHERE ${pkCol} = ?`);
+              stmtCache.set(upd.col, stmt);
+            }
+            stmt.run(upd.data, upd.rowId);
+          }
+          if (metaUpdates.length > 0) {
+            const metaStmt = rw.prepare('UPDATE trajectory_metadata_blob SET data = ? WHERE id = ?');
+            for (const mu of metaUpdates) {
+              metaStmt.run(mu.data, mu.id);
+            }
+          }
+          rw.exec('COMMIT;');
+          try {
+            rw.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+          } catch {
+            // ignore if WAL inactive
+          }
+        } catch (err) {
+          try {
+            rw.exec('ROLLBACK;');
+          } catch {
+            // ignore
+          }
+          throw err;
+        } finally {
+          rw.close();
+        }
+      }
+
+      result.dbsPatched += 1;
+      result.blobsUpdated += totalDbBlobs;
+      result.replacements += dbReplacements;
+      result.patchedDbPaths.push(dbPath);
+    } catch (err) {
+      result.warnings.push(`DB ${path.basename(dbPath)}: ${(err as Error).message}`);
+    }
+  }
+
+  return result;
 }

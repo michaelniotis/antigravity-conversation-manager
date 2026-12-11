@@ -14,6 +14,7 @@ import {
   HardDriveDownload,
   History,
   Layers,
+  Link2,
   MessageSquarePlus,
   Pencil,
   Pin,
@@ -30,7 +31,9 @@ import type {
   ConversationEntry,
   MigrateSourceMode,
   MoveConversationMode,
+  PathRewriteRule,
   ProjectSummary,
+  RepairLinksResult,
   TranscriptPreviewResult,
   TranscriptSearchMatch,
   UnregisteredProjectFolder,
@@ -148,6 +151,16 @@ interface ProjectsTabProps {
   onJumpToTree?: (scopeKind: 'workspace' | 'conversation', targetId: string) => void;
   onJumpToScheduled?: (sidecarId: string) => void;
   onSyncProjectArtifacts?: (projectId?: string) => Promise<void>;
+  onRepairLegacyLinks?: (params: {
+    rules: PathRewriteRule[];
+    includeChatDbs?: boolean;
+    includeBrainMarkdown?: boolean;
+    includeTranscripts?: boolean;
+    includeWorkspaceFiles?: boolean;
+    includeGlobalSkills?: boolean;
+    excludeConversationIds?: string[];
+    dryRun?: boolean;
+  }) => Promise<RepairLinksResult>;
   onSearchTranscripts?: (query: string, projectId?: string) => Promise<TranscriptSearchMatch[]>;
   onExportConversationMarkdown?: (conversationId: string) => Promise<void>;
   onOpenFile?: (filePath: string) => Promise<void>;
@@ -217,6 +230,7 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
   onJumpToTree,
   onJumpToScheduled,
   onSyncProjectArtifacts,
+  onRepairLegacyLinks,
   onSearchTranscripts,
   onExportConversationMarkdown,
   onOpenFile,
@@ -331,6 +345,18 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
   } | null>(null);
 
   const [showBackupsModal, setShowBackupsModal] = useState(false);
+
+  const [repairLinksModal, setRepairLinksModal] = useState<{
+    rules: Array<{ oldPath: string; newPath: string }>;
+    includeChatDbs: boolean;
+    includeBrainMarkdown: boolean;
+    includeTranscripts: boolean;
+    includeWorkspaceFiles: boolean;
+    includeGlobalSkills: boolean;
+    excludeConversationIds: string;
+    preview: RepairLinksResult | null;
+    running: boolean;
+  } | null>(null);
 
   const [selectedConvIds, setSelectedConvIds] = useState<Set<string>>(new Set());
   const [bulkDeleteModal, setBulkDeleteModal] = useState<{
@@ -543,6 +569,33 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                   onClick={() => void onSyncProjectArtifacts()}
                 >
                   <Layers size={12} /> Sync .artifacts/
+                </button>
+              )}
+              {onRepairLegacyLinks && (
+                <button
+                  className="btn sm"
+                  disabled={busy}
+                  title="Rewrite old workspace paths across chat step DBs, brain/*.md artifacts, transcripts, workspace files, and skills"
+                  onClick={() =>
+                    setRepairLinksModal({
+                      rules: [
+                        {
+                          oldPath: '',
+                          newPath: selectedProject?.workspacePaths?.[0] || projectsRoot,
+                        },
+                      ],
+                      includeChatDbs: true,
+                      includeBrainMarkdown: true,
+                      includeTranscripts: true,
+                      includeWorkspaceFiles: true,
+                      includeGlobalSkills: true,
+                      excludeConversationIds: '',
+                      preview: null,
+                      running: false,
+                    })
+                  }
+                >
+                  <Link2 size={12} /> Repair Links
                 </button>
               )}
               <button
@@ -2781,6 +2834,259 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                 }}
               >
                 Backup {selectedUniqueConvs.length} Conversations
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Repair Legacy Links Modal */}
+      {repairLinksModal && onRepairLegacyLinks && (
+        <div
+          className="modal-backdrop"
+          onClick={() => {
+            if (!repairLinksModal.running) setRepairLinksModal(null);
+          }}
+        >
+          <div className="modal-box" style={{ maxWidth: 680 }} onClick={(e) => e.stopPropagation()}>
+            <div className="card-header">
+              <span>Repair Legacy Artifact &amp; Chat Links</span>
+              <button
+                className="btn sm"
+                disabled={repairLinksModal.running}
+                onClick={() => setRepairLinksModal(null)}
+              >
+                Close
+              </button>
+            </div>
+            <div className="banner info">
+              Losslessly rewrites legacy paths across all 4 encodings (<code>file:///</code> URIs, Windows <code>\</code>, JSON <code>\\</code>, and <code>/</code>). Rotated SQLite <code>.bak-*</code> snapshots and pre-change file backups are created automatically before applying.
+            </div>
+            <div className="list-stack" style={{ gap: 8 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span className="stat-label">Path Rewrite Rules (most specific first automatically)</span>
+                <button
+                  type="button"
+                  className="btn sm"
+                  disabled={repairLinksModal.running}
+                  onClick={() =>
+                    setRepairLinksModal({
+                      ...repairLinksModal,
+                      rules: [...repairLinksModal.rules, { oldPath: '', newPath: '' }],
+                      preview: null,
+                    })
+                  }
+                >
+                  <Plus size={11} /> Add Rule
+                </button>
+              </div>
+              {repairLinksModal.rules.map((rule, idx) => (
+                <div key={idx} style={{ display: 'grid', gridTemplateColumns: '1fr 1fr auto', gap: 6 }}>
+                  <input
+                    className="input mono"
+                    placeholder="Old path (e.g. C:\Users\...\OldFolder)"
+                    value={rule.oldPath}
+                    onChange={(e) => {
+                      const nextRules = repairLinksModal.rules.map((r, i) =>
+                        i === idx ? { ...r, oldPath: e.target.value } : r,
+                      );
+                      setRepairLinksModal({ ...repairLinksModal, rules: nextRules, preview: null });
+                    }}
+                  />
+                  <input
+                    className="input mono"
+                    placeholder="New path (e.g. C:\Users\...\Projects\NewFolder)"
+                    value={rule.newPath}
+                    onChange={(e) => {
+                      const nextRules = repairLinksModal.rules.map((r, i) =>
+                        i === idx ? { ...r, newPath: e.target.value } : r,
+                      );
+                      setRepairLinksModal({ ...repairLinksModal, rules: nextRules, preview: null });
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="btn sm danger"
+                    disabled={repairLinksModal.running || repairLinksModal.rules.length <= 1}
+                    title="Remove rule"
+                    onClick={() =>
+                      setRepairLinksModal({
+                        ...repairLinksModal,
+                        rules: repairLinksModal.rules.filter((_, i) => i !== idx),
+                        preview: null,
+                      })
+                    }
+                  >
+                    <Trash2 size={11} />
+                  </button>
+                </div>
+              ))}
+            </div>
+
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, fontSize: 12 }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                <input
+                  type="checkbox"
+                  checked={repairLinksModal.includeChatDbs}
+                  onChange={(e) =>
+                    setRepairLinksModal({ ...repairLinksModal, includeChatDbs: e.target.checked, preview: null })
+                  }
+                />
+                Chat Step DBs (protobuf)
+              </label>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                <input
+                  type="checkbox"
+                  checked={repairLinksModal.includeBrainMarkdown}
+                  onChange={(e) =>
+                    setRepairLinksModal({ ...repairLinksModal, includeBrainMarkdown: e.target.checked, preview: null })
+                  }
+                />
+                Brain Artifacts (*.md)
+              </label>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                <input
+                  type="checkbox"
+                  checked={repairLinksModal.includeTranscripts}
+                  onChange={(e) =>
+                    setRepairLinksModal({ ...repairLinksModal, includeTranscripts: e.target.checked, preview: null })
+                  }
+                />
+                Transcripts (.jsonl)
+              </label>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                <input
+                  type="checkbox"
+                  checked={repairLinksModal.includeWorkspaceFiles}
+                  onChange={(e) =>
+                    setRepairLinksModal({ ...repairLinksModal, includeWorkspaceFiles: e.target.checked, preview: null })
+                  }
+                />
+                Workspace Files
+              </label>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                <input
+                  type="checkbox"
+                  checked={repairLinksModal.includeGlobalSkills}
+                  onChange={(e) =>
+                    setRepairLinksModal({ ...repairLinksModal, includeGlobalSkills: e.target.checked, preview: null })
+                  }
+                />
+                Global Skills
+              </label>
+            </div>
+
+            <div>
+              <label className="stat-label">Exclude Conversation IDs (optional, comma-separated)</label>
+              <input
+                className="input mono"
+                placeholder="uuid-1, uuid-2"
+                value={repairLinksModal.excludeConversationIds}
+                onChange={(e) =>
+                  setRepairLinksModal({
+                    ...repairLinksModal,
+                    excludeConversationIds: e.target.value,
+                    preview: null,
+                  })
+                }
+              />
+            </div>
+
+            {repairLinksModal.preview && (
+              <div className="banner success" style={{ fontSize: 12 }}>
+                <strong>
+                  {repairLinksModal.preview.dryRun ? 'Dry-Run Preview:' : 'Repair Applied:'}
+                </strong>{' '}
+                {repairLinksModal.preview.totalReplacements} replacement(s) across{' '}
+                {repairLinksModal.preview.chatDbsPatched}/{repairLinksModal.preview.chatDbsScanned} chat DB(s) (
+                {repairLinksModal.preview.stepBlobsUpdated} blobs),{' '}
+                {repairLinksModal.preview.brainFilesUpdated} brain file(s),{' '}
+                {repairLinksModal.preview.transcriptFilesUpdated} transcript file(s),{' '}
+                {repairLinksModal.preview.workspaceFilesUpdated} workspace file(s), and{' '}
+                {repairLinksModal.preview.skillFilesUpdated} skill file(s).
+                {repairLinksModal.preview.backupArchiveDir && (
+                  <div className="mono" style={{ marginTop: 4, fontSize: 11 }}>
+                    Backup archive: {repairLinksModal.preview.backupArchiveDir}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="toolbar" style={{ justifyContent: 'flex-end' }}>
+              <button
+                type="button"
+                className="btn"
+                disabled={
+                  busy ||
+                  repairLinksModal.running ||
+                  !repairLinksModal.rules.some((r) => r.oldPath.trim() && r.newPath.trim())
+                }
+                onClick={async () => {
+                  const validRules = repairLinksModal.rules
+                    .map((r) => ({ oldPath: r.oldPath.trim(), newPath: r.newPath.trim() }))
+                    .filter((r) => r.oldPath && r.newPath);
+                  const excludeIds = repairLinksModal.excludeConversationIds
+                    .split(/[,\s]+/)
+                    .map((s) => s.trim())
+                    .filter(Boolean);
+                  setRepairLinksModal((prev) => (prev ? { ...prev, running: true } : null));
+                  try {
+                    const res = await onRepairLegacyLinks({
+                      rules: validRules,
+                      includeChatDbs: repairLinksModal.includeChatDbs,
+                      includeBrainMarkdown: repairLinksModal.includeBrainMarkdown,
+                      includeTranscripts: repairLinksModal.includeTranscripts,
+                      includeWorkspaceFiles: repairLinksModal.includeWorkspaceFiles,
+                      includeGlobalSkills: repairLinksModal.includeGlobalSkills,
+                      excludeConversationIds: excludeIds.length ? excludeIds : undefined,
+                      dryRun: true,
+                    });
+                    setRepairLinksModal((prev) =>
+                      prev ? { ...prev, preview: res, running: false } : null,
+                    );
+                  } catch {
+                    setRepairLinksModal((prev) => (prev ? { ...prev, running: false } : null));
+                  }
+                }}
+              >
+                <Eye size={12} /> Dry-Run Preview
+              </button>
+              <button
+                type="button"
+                className="btn primary"
+                disabled={
+                  busy ||
+                  repairLinksModal.running ||
+                  !repairLinksModal.rules.some((r) => r.oldPath.trim() && r.newPath.trim())
+                }
+                onClick={async () => {
+                  const validRules = repairLinksModal.rules
+                    .map((r) => ({ oldPath: r.oldPath.trim(), newPath: r.newPath.trim() }))
+                    .filter((r) => r.oldPath && r.newPath);
+                  const excludeIds = repairLinksModal.excludeConversationIds
+                    .split(/[,\s]+/)
+                    .map((s) => s.trim())
+                    .filter(Boolean);
+                  setRepairLinksModal((prev) => (prev ? { ...prev, running: true } : null));
+                  try {
+                    const res = await onRepairLegacyLinks({
+                      rules: validRules,
+                      includeChatDbs: repairLinksModal.includeChatDbs,
+                      includeBrainMarkdown: repairLinksModal.includeBrainMarkdown,
+                      includeTranscripts: repairLinksModal.includeTranscripts,
+                      includeWorkspaceFiles: repairLinksModal.includeWorkspaceFiles,
+                      includeGlobalSkills: repairLinksModal.includeGlobalSkills,
+                      excludeConversationIds: excludeIds.length ? excludeIds : undefined,
+                      dryRun: false,
+                    });
+                    setRepairLinksModal((prev) =>
+                      prev ? { ...prev, preview: res, running: false } : null,
+                    );
+                  } catch {
+                    setRepairLinksModal((prev) => (prev ? { ...prev, running: false } : null));
+                  }
+                }}
+              >
+                <Link2 size={12} /> Apply Repair
               </button>
             </div>
           </div>

@@ -9,12 +9,16 @@ import { execFileSync } from 'node:child_process';
 import { createSqliteBackup, folderUriToPath, getGeminiPaths, pathToFolderUri, slugifyProjectName } from '../src/server/paths.js';
 import {
   countProtoCacheHits,
+  decodeWireFields,
   encodeWireFields,
+  patchConversationStepBlobs,
   patchConversationSummaryProto,
   pruneSummariesProtoFile,
+  rewriteProtoStringsRecursive,
   updateHubSummariesProto,
 } from '../src/server/protoPatch.js';
 import { copyBrainNative, rewriteBrainMarkdownLinks } from '../src/server/services/brainArtifacts.js';
+import { LinkRewriterService, rewriteTextAllPathForms } from '../src/server/services/linkRewriter.js';
 import { PluginStateStore } from '../src/server/state.js';
 import { ProjectsConversationsService } from '../src/server/services/projectsConversations.js';
 import { VaultSymlinksService } from '../src/server/services/vaultSymlinks.js';
@@ -2097,5 +2101,281 @@ describe('ProjectArtifactsService (_shared skip, reflected .artifacts/ junctions
     const exported = await svc.exportConversationMarkdown(env.convId);
     expect(exported.outputPath).toContain(path.join(projDir, '.artifacts', 'exports'));
     expect(fs.existsSync(exported.outputPath)).toBe(true);
+  });
+});
+
+describe('LinkRewriterService & recursive protobuf path rewriter (v1.2.1)', () => {
+  it('rewrites all 4+ path encodings with longest-prefix precedence, boundary safety, and no double-rewrite', () => {
+    const rules = [
+      {
+        oldPath: 'C:\\Users\\demo\\Documents\\antigravity\\ERB',
+        newPath: 'C:\\Users\\demo\\Documents\\{{{Antigravity}}}\\Projects',
+      },
+      {
+        oldPath: 'C:\\Users\\demo\\Documents\\antigravity\\ERB\\ansible-secrets-audit',
+        newPath: 'C:\\Users\\demo\\Documents\\{{{Antigravity}}}\\Projects\\ansible-secrets-audit',
+      },
+      {
+        oldPath: 'C:\\Users\\demo\\Documents\\antigravity\\ERB\\.agents',
+        newPath: 'C:\\Users\\demo\\Documents\\{{{Antigravity}}}\\Projects\\_shared\\.agents',
+      },
+      {
+        oldPath: 'C:\\Users\\demo\\Documents\\{{{Antigravity}}}\\Projects\\ERB Projects\\LLM Agent - AAP Risk Agent',
+        newPath: 'C:\\Users\\demo\\Documents\\{{{Antigravity}}}\\Projects\\LLM Agent - AAP Risk Agent',
+      },
+    ];
+
+    const input = [
+      'PDF: [report](file:///C:/Users/demo/Documents/antigravity/ERB/ansible-secrets-audit/reports/latest.pdf)',
+      'Encoded: file:///c%3A/Users/demo/Documents/antigravity/ERB/.agents/skills/a.md',
+      'Spaced: file:///c%3A/Users/demo/Documents/%7B%7B%7BAntigravity%7D%7D%7D/Projects/ERB%20Projects/LLM%20Agent%20-%20AAP%20Risk%20Agent/app.py',
+      'Win: C:\\Users\\demo\\Documents\\antigravity\\ERB\\ansible-secrets-audit\\run.ps1',
+      'Json2: "C:\\\\Users\\\\demo\\\\Documents\\\\antigravity\\\\ERB\\\\notes.txt"',
+      'Json4: "C:\\\\\\\\Users\\\\\\\\demo\\\\\\\\Documents\\\\\\\\antigravity\\\\\\\\ERB\\\\\\\\.agents\\\\\\\\x.md"',
+      'Fwd: C:/Users/demo/Documents/antigravity/ERB/README.md',
+      'Wsl: /mnt/c/Users/demo/Documents/antigravity/ERB/ansible-secrets-audit/run.sh',
+      'BoundaryKeep: C:\\Users\\demo\\Documents\\antigravity\\ERB_backup\\keep.txt',
+    ].join('\n');
+
+    const res = rewriteTextAllPathForms(input, rules);
+    expect(res.replacements).toBe(8);
+    expect(res.text).toContain(
+      'file:///C:/Users/demo/Documents/%7B%7B%7BAntigravity%7D%7D%7D/Projects/ansible-secrets-audit/reports/latest.pdf',
+    );
+    expect(res.text).toContain(
+      'file:///c%3A/Users/demo/Documents/%7B%7B%7BAntigravity%7D%7D%7D/Projects/_shared/.agents/skills/a.md',
+    );
+    expect(res.text).toContain(
+      'file:///c%3A/Users/demo/Documents/%7B%7B%7BAntigravity%7D%7D%7D/Projects/LLM%20Agent%20-%20AAP%20Risk%20Agent/app.py',
+    );
+    expect(res.text).toContain(
+      'C:\\Users\\demo\\Documents\\{{{Antigravity}}}\\Projects\\ansible-secrets-audit\\run.ps1',
+    );
+    expect(res.text).toContain(
+      '"C:\\\\Users\\\\demo\\\\Documents\\\\{{{Antigravity}}}\\\\Projects\\\\notes.txt"',
+    );
+    expect(res.text).toContain(
+      '"C:\\\\\\\\Users\\\\\\\\demo\\\\\\\\Documents\\\\\\\\{{{Antigravity}}}\\\\\\\\Projects\\\\\\\\_shared\\\\\\\\.agents\\\\\\\\x.md"',
+    );
+    expect(res.text).toContain(
+      'C:/Users/demo/Documents/{{{Antigravity}}}/Projects/README.md',
+    );
+    expect(res.text).toContain(
+      '/mnt/c/Users/demo/Documents/{{{Antigravity}}}/Projects/ansible-secrets-audit/run.sh',
+    );
+    // Boundary safety: ERB_backup must NOT be touched
+    expect(res.text).toContain('C:\\Users\\demo\\Documents\\antigravity\\ERB_backup\\keep.txt');
+
+    // Single-pass safety when oldPath is a prefix of newPath
+    const nestedPrefix = rewriteTextAllPathForms('C:\\Work\\App\\index.ts', [
+      { oldPath: 'C:\\Work\\App', newPath: 'C:\\Work\\App\\v2' },
+    ]);
+    expect(nestedPrefix.replacements).toBe(1);
+    expect(nestedPrefix.text).toBe('C:\\Work\\App\\v2\\index.ts');
+  });
+
+  it('losslessly rewrites strings inside multi-level nested protobufs and recalculates varint lengths', () => {
+    const oldLink = 'See [pdf](file:///C:/Old/ERB/report.pdf) now.';
+    const newLink =
+      'See [pdf](file:///C:/Users/demo/Documents/%7B%7B%7BAntigravity%7D%7D%7D/Projects/ansible-secrets-audit/report.pdf) now.';
+
+    // Build a 3-level nested protobuf with varints, fixed64, binary bytes, and leaf strings
+    const level3 = encodeWireFields([
+      { field: 1, wireType: 0, varintVal: 42n },
+      { field: 2, wireType: 2, lenBytes: Buffer.from(oldLink, 'utf8') },
+      { field: 3, wireType: 2, lenBytes: Buffer.from([0x00, 0xff, 0x01, 0xfe]) },
+      { field: 4, wireType: 2, lenBytes: Buffer.from('\x1b[32mDir: C:\\Old\\ERB\x1b[0m', 'utf8') },
+    ]);
+    const level2 = encodeWireFields([
+      { field: 4, wireType: 2, lenBytes: level3 },
+      { field: 5, wireType: 1, fixedBytes: Buffer.from([1, 2, 3, 4, 5, 6, 7, 8]) },
+    ]);
+    const level1 = encodeWireFields([
+      { field: 1, wireType: 0, varintVal: 999n },
+      { field: 10, wireType: 2, lenBytes: level2 },
+    ]);
+
+    const patched = rewriteProtoStringsRecursive(level1, (s) =>
+      rewriteTextAllPathForms(s, [
+        {
+          oldPath: 'C:\\Old\\ERB',
+          newPath: 'C:\\Users\\demo\\Documents\\{{{Antigravity}}}\\Projects\\ansible-secrets-audit',
+        },
+      ]).text,
+    );
+
+    expect(patched.changed).toBe(true);
+    expect(patched.buf.length).toBeGreaterThan(level1.length);
+
+    // Re-decode all 3 levels and confirm exact field fidelity
+    const dec1 = decodeWireFields(patched.buf);
+    expect(dec1[0].varintVal).toBe(999n);
+    const dec2 = decodeWireFields(dec1[1].lenBytes!);
+    expect(dec2[1].fixedBytes).toEqual(Buffer.from([1, 2, 3, 4, 5, 6, 7, 8]));
+    const dec3 = decodeWireFields(dec2[0].lenBytes!);
+    expect(dec3[0].varintVal).toBe(42n);
+    expect(dec3[1].lenBytes!.toString('utf8')).toBe(newLink);
+    expect(dec3[2].lenBytes).toEqual(Buffer.from([0x00, 0xff, 0x01, 0xfe]));
+    expect(dec3[3].lenBytes!.toString('utf8')).toBe(
+      '\x1b[32mDir: C:\\Users\\demo\\Documents\\{{{Antigravity}}}\\Projects\\ansible-secrets-audit\x1b[0m',
+    );
+  });
+
+  it('repairs SQLite steps DBs, brain/*.md, transcripts, workspace files, and skills while honoring exclusions and backups', () => {
+    const env = createFixtureEnv();
+    const oldRoot = path.join(env.root, 'OldERB', 'audit-proj');
+    const newRoot = path.join(env.root, 'Projects', 'audit-proj');
+    const excludedId = '55a97971-6a52-4327-b41d-043f14273cae';
+    const archiveDir = path.join(env.root, 'Backups', '_pre_link_rewrite');
+
+    fs.mkdirSync(env.paths.conversationsDir, { recursive: true });
+    fs.mkdirSync(newRoot, { recursive: true });
+    fs.mkdirSync(path.join(env.paths.brainDir, excludedId, '.system_generated', 'logs'), {
+      recursive: true,
+    });
+    fs.mkdirSync(path.join(env.paths.globalSkillsDir, 'audit-skill'), { recursive: true });
+
+    const oldUri = pathToFolderUri(oldRoot);
+    const newUri = pathToFolderUri(newRoot);
+
+    const makeConvDb = (convId: string) => {
+      const dbPath = path.join(env.paths.conversationsDir, `${convId}.db`);
+      const db = new DatabaseSync(dbPath);
+      db.exec(`
+        CREATE TABLE steps (
+          idx INTEGER PRIMARY KEY,
+          step_payload BLOB,
+          render_info BLOB,
+          metadata BLOB
+        );
+      `);
+      const payload = encodeWireFields([
+        {
+          field: 2,
+          wireType: 2,
+          lenBytes: encodeWireFields([
+            {
+              field: 1,
+              wireType: 2,
+              lenBytes: Buffer.from(`[report.pdf](${oldUri}/reports/report.pdf)`, 'utf8'),
+            },
+          ]),
+        },
+      ]);
+      const meta = encodeWireFields([
+        { field: 1, wireType: 2, lenBytes: Buffer.from(`${oldRoot}\\reports\\report.pdf`, 'utf8') },
+      ]);
+      db.prepare('INSERT INTO steps (idx, step_payload, render_info, metadata) VALUES (?, ?, ?, ?)').run(
+        0,
+        payload,
+        null,
+        meta,
+      );
+      db.close();
+      return dbPath;
+    };
+
+    const targetDbPath = makeConvDb(env.convId);
+    const excludedDbPath = makeConvDb(excludedId);
+
+    // Populate brain, transcript, workspace, and global skill with legacy paths
+    const brainPlan = path.join(env.paths.brainDir, env.convId, 'plan.md');
+    fs.writeFileSync(brainPlan, `Open [report](${oldUri}/reports/report.pdf)\nPath: ${oldRoot}\\run.ps1\n`, 'utf8');
+    const excludedBrainPlan = path.join(env.paths.brainDir, excludedId, 'plan.md');
+    fs.writeFileSync(excludedBrainPlan, `Historical doc: ${oldRoot}\\run.ps1\n`, 'utf8');
+
+    const transcriptFile = path.join(
+      env.paths.brainDir,
+      env.convId,
+      '.system_generated',
+      'logs',
+      'transcript.jsonl',
+    );
+    fs.writeFileSync(
+      transcriptFile,
+      `${JSON.stringify({ step_index: 0, content: `Ran ${oldRoot}\\run.ps1` })}\n`,
+      'utf8',
+    );
+
+    const wsScript = path.join(newRoot, 'run.ps1');
+    fs.writeFileSync(wsScript, `$Root = "${oldRoot}"\n`, 'utf8');
+
+    const skillMd = path.join(env.paths.globalSkillsDir, 'audit-skill', 'SKILL.md');
+    fs.writeFileSync(skillMd, `Run script in ${oldRoot}\\scripts\\audit.py\n`, 'utf8');
+
+    const svc = new LinkRewriterService(env.paths);
+    const rules = [{ oldPath: oldRoot, newPath: newRoot }];
+
+    // 1. Dry-run preview must NOT mutate any file
+    const dryRes = svc.repairLegacyLinks({
+      rules,
+      workspaceDirs: [newRoot],
+      excludeConversationIds: [excludedId],
+      dryRun: true,
+    });
+    expect(dryRes.dryRun).toBe(true);
+    expect(dryRes.chatDbsPatched).toBe(1);
+    expect(dryRes.stepBlobsUpdated).toBe(2);
+    expect(dryRes.brainFilesUpdated).toBe(1);
+    expect(dryRes.transcriptFilesUpdated).toBe(1);
+    expect(dryRes.workspaceFilesUpdated).toBe(1);
+    expect(dryRes.skillFilesUpdated).toBe(1);
+    expect(fs.readFileSync(brainPlan, 'utf8')).toContain(oldRoot);
+
+    // 2. Live apply updates everything except excluded conversation and creates backups
+    const liveRes = svc.repairLegacyLinks({
+      rules,
+      workspaceDirs: [newRoot],
+      excludeConversationIds: [excludedId],
+      backupArchiveDir: archiveDir,
+      dryRun: false,
+    });
+    expect(liveRes.dryRun).toBe(false);
+    expect(liveRes.chatDbsPatched).toBe(1);
+    expect(liveRes.stepBlobsUpdated).toBe(2);
+    expect(liveRes.brainFilesUpdated).toBe(1);
+    expect(liveRes.transcriptFilesUpdated).toBe(1);
+    expect(liveRes.workspaceFilesUpdated).toBe(1);
+    expect(liveRes.skillFilesUpdated).toBe(1);
+    expect(liveRes.warnings).toHaveLength(0);
+
+    // Verify target DB updated + .bak created
+    const roTarget = new DatabaseSync(targetDbPath, { readOnly: true });
+    const rowTarget = roTarget.prepare('SELECT step_payload, metadata FROM steps WHERE idx = 0').get() as {
+      step_payload: Uint8Array;
+      metadata: Uint8Array;
+    };
+    roTarget.close();
+    expect(Buffer.from(rowTarget.step_payload).toString('utf8')).toContain(`${newUri}/reports/report.pdf`);
+    expect(Buffer.from(rowTarget.metadata).toString('utf8')).toContain(`${newRoot}\\reports\\report.pdf`);
+    const bakFiles = fs
+      .readdirSync(env.paths.conversationsDir)
+      .filter((f) => f.startsWith(`${env.convId}.db.bak-`));
+    expect(bakFiles.length).toBeGreaterThanOrEqual(1);
+
+    // Verify excluded DB and excluded brain untouched
+    const roExcl = new DatabaseSync(excludedDbPath, { readOnly: true });
+    const rowExcl = roExcl.prepare('SELECT metadata FROM steps WHERE idx = 0').get() as {
+      metadata: Uint8Array;
+    };
+    roExcl.close();
+    expect(Buffer.from(rowExcl.metadata).toString('utf8')).toContain(oldRoot);
+    expect(fs.readFileSync(excludedBrainPlan, 'utf8')).toContain(oldRoot);
+
+    // Verify rewritten text files + backup snapshots in archiveDir
+    expect(fs.readFileSync(brainPlan, 'utf8')).toContain(`${newUri}/reports/report.pdf`);
+    expect(fs.readFileSync(brainPlan, 'utf8')).toContain(`${newRoot}\\run.ps1`);
+    expect(fs.readFileSync(transcriptFile, 'utf8')).toContain(newRoot.replace(/\\/g, '\\\\'));
+    expect(fs.readFileSync(wsScript, 'utf8')).toContain(`$Root = "${newRoot}"`);
+    expect(fs.readFileSync(skillMd, 'utf8')).toContain(`${newRoot}\\scripts\\audit.py`);
+    expect(fs.existsSync(path.join(archiveDir, 'global_skills', 'audit-skill', 'SKILL.md'))).toBe(true);
+
+    // 3. Re-running returns 0 changes (idempotent)
+    const rerun = patchConversationStepBlobs(env.paths, rules, {
+      excludeConversationIds: [excludedId],
+      dryRun: true,
+    });
+    expect(rerun.dbsPatched).toBe(0);
+    expect(rerun.blobsUpdated).toBe(0);
   });
 });

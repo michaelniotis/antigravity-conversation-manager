@@ -1,4 +1,4 @@
-export const APP_VERSION = '1.2.0';
+export const APP_VERSION = '1.2.1';
 
 export type TabId =
   | 'dashboard'
@@ -574,5 +574,26 @@ export interface ProjectArtifactsSyncResult {
   syncedProjects: ProjectArtifactsSyncItem[];
   totalJunctionsCreated: number;
   totalMovedBackups: number;
+  warnings: string[];
+}
+
+export interface PathRewriteRule {
+  oldPath: string;
+  newPath: string;
+}
+
+export interface RepairLinksResult {
+  dryRun: boolean;
+  rulesApplied: number;
+  chatDbsScanned: number;
+  chatDbsPatched: number;
+  stepBlobsUpdated: number;
+  brainFilesUpdated: number;
+  transcriptFilesUpdated: number;
+  workspaceFilesUpdated: number;
+  skillFilesUpdated: number;
+  totalReplacements: number;
+  backupArchiveDir: string | null;
+  excludedConversationIds: string[];
   warnings: string[];
 }

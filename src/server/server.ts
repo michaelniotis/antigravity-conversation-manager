@@ -36,6 +36,7 @@ import { FolderTreeService } from './services/folderTree.js';
 import { ScheduledTasksService } from './services/scheduledTasks.js';
 import { TokenMetricsService } from './services/tokenMetrics.js';
 import { ProjectArtifactsService } from './services/projectArtifacts.js';
+import { LinkRewriterService } from './services/linkRewriter.js';
 
 export const APP_URI = 'ui://conversation-manager/app.html';
 
@@ -110,6 +111,7 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
   const scheduledService = new ScheduledTasksService(paths);
   const tokenMetricsService = new TokenMetricsService(paths, state);
   const projectArtifactsService = new ProjectArtifactsService(paths, state);
+  const linkRewriterService = new LinkRewriterService(paths);
 
   const server = new McpServer({
     name: 'conversation-manager',
@@ -1872,6 +1874,73 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
     },
   );
 
+  registerAppTool(
+    server,
+    'repair_legacy_links',
+    {
+      title: 'Repair Legacy Artifact & Chat Links',
+      description:
+        'Losslessly rewrites legacy workspace paths across Antigravity chat step protobuf blobs (conversations/*.db), brain/*.md artifacts, transcripts, workspace files, and global skills with dry-run preview and automatic backups.',
+      inputSchema: {
+        rules: z
+          .array(
+            z.object({
+              oldPath: z.string().min(1),
+              newPath: z.string().min(1),
+            }),
+          )
+          .min(1),
+        includeChatDbs: z.boolean().optional(),
+        includeBrainMarkdown: z.boolean().optional(),
+        includeTranscripts: z.boolean().optional(),
+        includeWorkspaceFiles: z.boolean().optional(),
+        includeGlobalSkills: z.boolean().optional(),
+        workspaceDirs: z.array(z.string()).optional(),
+        conversationIds: z.array(z.string()).optional(),
+        excludeConversationIds: z.array(z.string()).optional(),
+        backupArchiveDir: z.string().optional(),
+        dryRun: z.boolean().optional(),
+      },
+      _meta: {
+        ui: { resourceUri: APP_URI },
+      },
+    },
+    async (args) => {
+      const cfg = state.getConfig();
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+      const defaultArchiveDir = path.join(
+        cfg.backupRoot,
+        '_pre_link_rewrite_archive',
+        stamp,
+      );
+      const result = linkRewriterService.repairLegacyLinks({
+        rules: args.rules,
+        includeChatDbs: args.includeChatDbs,
+        includeBrainMarkdown: args.includeBrainMarkdown,
+        includeTranscripts: args.includeTranscripts,
+        includeWorkspaceFiles: args.includeWorkspaceFiles,
+        includeGlobalSkills: args.includeGlobalSkills,
+        workspaceDirs: args.workspaceDirs,
+        conversationIds: args.conversationIds,
+        excludeConversationIds: args.excludeConversationIds,
+        backupArchiveDir: args.dryRun ? undefined : (args.backupArchiveDir ?? defaultArchiveDir),
+        dryRun: args.dryRun,
+      });
+      const modeLabel = result.dryRun ? 'Dry-run preview' : 'Repaired legacy links';
+      return {
+        content: [
+          {
+            type: 'text',
+            text: `${modeLabel}: ${result.totalReplacements} replacement(s) across ${result.chatDbsPatched}/${result.chatDbsScanned} chat DB(s) (${result.stepBlobsUpdated} blobs), ${result.brainFilesUpdated} brain file(s), ${result.transcriptFilesUpdated} transcript file(s), ${result.workspaceFilesUpdated} workspace file(s), and ${result.skillFilesUpdated} skill file(s).${result.warnings.length ? ` Warnings: ${result.warnings.length}` : ''}`,
+          },
+        ],
+        structuredContent: {
+          result,
+        },
+      };
+    },
+  );
+
   return {
     server,
     paths,
@@ -1885,5 +1954,6 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
     scheduledService,
     tokenMetricsService,
     projectArtifactsService,
+    linkRewriterService,
   };
 }

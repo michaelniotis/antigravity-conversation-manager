@@ -25,8 +25,10 @@ import type {
   FolderTreeResult,
   FolderTreeScopeKind,
   OpenManagerPayload,
+  PathRewriteRule,
   ProjectArtifactsSyncResult,
   ProjectSummary,
+  RepairLinksResult,
   TabId,
   TokenMetricsOverview,
   TranscriptPreviewResult,
@@ -1184,6 +1186,30 @@ export const App: React.FC = () => {
                 await refreshAll({ tab: 'projects' });
               } catch (err) {
                 setToast({ kind: 'danger', text: (err as Error).message });
+              } finally {
+                setBusy(false);
+              }
+            }}
+            onRepairLegacyLinks={async (params) => {
+              setBusy(true);
+              try {
+                const res = await callAppTool<{ result?: RepairLinksResult }>(
+                  'repair_legacy_links',
+                  params,
+                );
+                const r = res?.result;
+                if (!r) throw new Error('Empty link repair response.');
+                if (!r.dryRun) {
+                  setToast({
+                    kind: r.warnings.length > 0 ? 'warning' : 'success',
+                    text: `Repaired ${r.totalReplacements} link(s): ${r.chatDbsPatched} chat DB(s) (${r.stepBlobsUpdated} blobs), ${r.brainFilesUpdated} brain, ${r.transcriptFilesUpdated} transcript, ${r.workspaceFilesUpdated} workspace, ${r.skillFilesUpdated} skill file(s).`,
+                  });
+                  await refreshAll({ tab: 'projects' });
+                }
+                return r;
+              } catch (err) {
+                setToast({ kind: 'danger', text: (err as Error).message });
+                throw err;
               } finally {
                 setBusy(false);
               }
