@@ -1,4 +1,4 @@
-export const APP_VERSION = '1.2.1';
+export const APP_VERSION = '1.3.0';
 
 export type TabId =
   | 'dashboard'
@@ -596,4 +596,97 @@ export interface RepairLinksResult {
   backupArchiveDir: string | null;
   excludedConversationIds: string[];
   warnings: string[];
+}
+
+export type CopilotTargetPlatform = 'vscode_copilot' | 'm365_copilot';
+
+export type CopilotSourceKind =
+  | 'conversation'
+  | 'project'
+  | 'conversations_bulk'
+  | 'backup_archive'
+  | 'markdown_export';
+
+export type CopilotDeliveryMode =
+  | 'portable_export'
+  | 'direct_workspace'
+  | 'direct_vscode_storage';
+
+export type CopilotToolCallDetail = 'concise' | 'full' | 'omit';
+export type CopilotOutputPackage = 'folder' | 'zip';
+
+export interface VsCodeWorkspaceMatch {
+  edition: 'stable' | 'insiders' | 'custom';
+  storageDir: string;
+  chatSessionsDir: string;
+  stateDbPath: string;
+  workspaceUri: string;
+  workspacePath: string;
+  hasExistingSessions: boolean;
+  existingSessionCount: number;
+  vsCodeRunning: boolean;
+}
+
+export interface CopilotMigrationOptions {
+  sourceKind: CopilotSourceKind;
+  targetPlatform: CopilotTargetPlatform;
+  deliveryMode: CopilotDeliveryMode;
+  outputPackage?: CopilotOutputPackage;
+  targetId?: string;
+  conversationIds?: string[];
+  sourceFilePath?: string;
+  outputDir?: string;
+  targetWorkspacePath?: string;
+  vsCodeStorageDir?: string;
+  toolCallDetail?: CopilotToolCallDetail;
+  includeBrainArtifacts?: boolean;
+  includeMedia?: boolean;
+  convertCustomizations?: boolean;
+  includeArchived?: boolean;
+  includeGarbageStubs?: boolean;
+  includeSubagents?: boolean;
+  includeWorkspaceCopy?: boolean;
+  requesterUsername?: string;
+  dryRun?: boolean;
+}
+
+export interface CopilotMigrationFileAction {
+  relativePath: string;
+  absolutePath: string;
+  action: 'create' | 'merge' | 'overwrite_with_backup' | 'inject_sqlite';
+  category:
+    | 'chat_session'
+    | 'instructions'
+    | 'skill'
+    | 'prompt'
+    | 'artifact'
+    | 'knowledge'
+    | 'workspace'
+    | 'manifest';
+  bytesEstimate: number;
+  backupPath?: string;
+}
+
+export interface CopilotMigrationResult {
+  dryRun: boolean;
+  sourceKind: CopilotSourceKind;
+  targetPlatform: CopilotTargetPlatform;
+  deliveryMode: CopilotDeliveryMode;
+  outputPackage: CopilotOutputPackage;
+  outputPath: string;
+  archivePath: string | null;
+  handoffFilePath: string | null;
+  conversationsConverted: number;
+  turnsConverted: number;
+  artifactsCopied: number;
+  customizationsConverted: {
+    rules: number;
+    skills: number;
+    workflows: number;
+  };
+  vsCodeInjectedSessions: number;
+  vsCodeStateDbBackupPath: string | null;
+  plannedFiles: CopilotMigrationFileAction[];
+  warnings: string[];
+  nextSteps: string[];
 }

@@ -18,6 +18,8 @@ import type {
   BackupRecord,
   CleanGarbageResult,
   ConversationEntry,
+  CopilotMigrationOptions,
+  CopilotMigrationResult,
   CustomDirectoryEntry,
   DeleteEmptyProjectsResult,
   ExportConversationResult,
@@ -35,6 +37,7 @@ import type {
   TranscriptSearchMatch,
   UpdateScheduledTaskInput,
   VaultSkillsOverview,
+  VsCodeWorkspaceMatch,
 } from '../shared/types';
 import { APP_VERSION } from '../shared/types';
 import { extractStructured, GITHUB_URL, openExternalUrl, openFileInAuxPane } from './utils';
@@ -1256,6 +1259,34 @@ export const App: React.FC = () => {
               }
             }}
             onOpenFile={(filePath) => handleOpenFile(filePath)}
+            onExportToCopilot={async (options: CopilotMigrationOptions) => {
+              const res = await callAppTool<{ result?: CopilotMigrationResult }>(
+                'export_to_copilot',
+                options as unknown as Record<string, unknown>,
+              );
+              if (!res?.result) throw new Error('Copilot migration returned an empty result.');
+              if (!res.result.dryRun) {
+                const targetLabel =
+                  res.result.targetPlatform === 'vscode_copilot'
+                    ? 'VS Code GitHub Copilot'
+                    : 'Microsoft 365 Copilot';
+                setToast({
+                  kind: res.result.warnings.length > 0 ? 'warning' : 'success',
+                  text: `Migrated ${res.result.conversationsConverted} conversation(s) to ${targetLabel}: ${res.result.outputPath}`,
+                });
+              }
+              return res.result;
+            }}
+            onDetectVsCodeWorkspaces={async (workspacePath?: string) => {
+              const res = await callAppTool<{
+                matches?: VsCodeWorkspaceMatch[];
+                vsCodeRunning?: boolean;
+              }>('app_detect_vscode_workspaces', { workspacePath });
+              return {
+                matches: res?.matches ?? [],
+                vsCodeRunning: Boolean(res?.vsCodeRunning),
+              };
+            }}
           />
         )}
 

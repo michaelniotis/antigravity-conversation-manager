@@ -37,6 +37,7 @@ import { ScheduledTasksService } from './services/scheduledTasks.js';
 import { TokenMetricsService } from './services/tokenMetrics.js';
 import { ProjectArtifactsService } from './services/projectArtifacts.js';
 import { LinkRewriterService } from './services/linkRewriter.js';
+import { CopilotMigratorService } from './services/copilotMigrator.js';
 
 export const APP_URI = 'ui://conversation-manager/app.html';
 
@@ -112,6 +113,7 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
   const tokenMetricsService = new TokenMetricsService(paths, state);
   const projectArtifactsService = new ProjectArtifactsService(paths, state);
   const linkRewriterService = new LinkRewriterService(paths);
+  const copilotMigratorService = new CopilotMigratorService(paths, state, projectsService);
 
   const server = new McpServer({
     name: 'conversation-manager',
@@ -1941,6 +1943,101 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
     },
   );
 
+  registerAppTool(
+    server,
+    'export_to_copilot',
+    {
+      title: 'Export or Migrate to Copilot',
+      description:
+        'Exports or directly migrates an Antigravity conversation, bulk selection, whole project, backup archive (.zip/.tar.gz), or exported Markdown (.md) to VS Code GitHub Copilot (v3 chat sessions, .github/ instructions/skills/prompts, optional workspaceStorage injection) or Microsoft 365 Copilot / Copilot Studio (structured knowledge package + <=8000-char system instructions).',
+      inputSchema: {
+        sourceKind: z.enum([
+          'conversation',
+          'project',
+          'conversations_bulk',
+          'backup_archive',
+          'markdown_export',
+        ]),
+        targetPlatform: z.enum(['vscode_copilot', 'm365_copilot']),
+        deliveryMode: z.enum([
+          'portable_export',
+          'direct_workspace',
+          'direct_vscode_storage',
+        ]),
+        outputPackage: z.enum(['folder', 'zip']).optional(),
+        targetId: z.string().optional(),
+        conversationIds: z.array(z.string()).optional(),
+        sourceFilePath: z.string().optional(),
+        outputDir: z.string().optional(),
+        targetWorkspacePath: z.string().optional(),
+        vsCodeStorageDir: z.string().optional(),
+        toolCallDetail: z.enum(['concise', 'full', 'omit']).optional(),
+        includeBrainArtifacts: z.boolean().optional(),
+        includeMedia: z.boolean().optional(),
+        convertCustomizations: z.boolean().optional(),
+        includeArchived: z.boolean().optional(),
+        includeGarbageStubs: z.boolean().optional(),
+        includeSubagents: z.boolean().optional(),
+        includeWorkspaceCopy: z.boolean().optional(),
+        requesterUsername: z.string().optional(),
+        dryRun: z.boolean().optional(),
+      },
+      _meta: {
+        ui: { resourceUri: APP_URI },
+      },
+    },
+    async (args) => {
+      const result = await copilotMigratorService.exportOrMigrate(args);
+      const modeLabel = result.dryRun ? 'Dry-run preview' : 'Copilot migration complete';
+      const targetLabel =
+        result.targetPlatform === 'vscode_copilot'
+          ? 'VS Code GitHub Copilot'
+          : 'Microsoft 365 Copilot / Copilot Studio';
+      return {
+        content: [
+          {
+            type: 'text',
+            text: `${modeLabel} (${targetLabel}): ${result.conversationsConverted} conversation(s), ${result.turnsConverted} turn(s), ${result.artifactsCopied} artifact(s), ${result.customizationsConverted.rules} rule(s), ${result.customizationsConverted.skills} skill(s), ${result.customizationsConverted.workflows} workflow(s) -> ${result.outputPath}${result.vsCodeInjectedSessions > 0 ? ` (${result.vsCodeInjectedSessions} session(s) injected into VS Code workspaceStorage)` : ''}${result.warnings.length ? ` | Warnings: ${result.warnings.length}` : ''}`,
+          },
+        ],
+        structuredContent: {
+          result,
+        },
+      };
+    },
+  );
+
+  registerAppTool(
+    server,
+    'app_detect_vscode_workspaces',
+    {
+      title: 'Detect VS Code workspaceStorage Folders (App Only)',
+      description:
+        'Scans VS Code Stable and Insiders workspaceStorage directories to match a project folder and reports whether VS Code is currently running.',
+      inputSchema: {
+        workspacePath: z.string().optional(),
+      },
+      _meta: {
+        ui: { visibility: ['app'] },
+      },
+    },
+    async (args) => {
+      const detected = await copilotMigratorService.detectVsCodeWorkspaces(args.workspacePath);
+      return {
+        content: [
+          {
+            type: 'text',
+            text: `Detected ${detected.matches.length} VS Code workspaceStorage match(es) (VS Code running: ${detected.vsCodeRunning ? 'yes' : 'no'}).`,
+          },
+        ],
+        structuredContent: {
+          matches: detected.matches,
+          vsCodeRunning: detected.vsCodeRunning,
+        },
+      };
+    },
+  );
+
   return {
     server,
     paths,
@@ -1955,5 +2052,6 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
     tokenMetricsService,
     projectArtifactsService,
     linkRewriterService,
+    copilotMigratorService,
   };
 }

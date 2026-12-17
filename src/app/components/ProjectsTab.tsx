@@ -20,6 +20,7 @@ import {
   Pin,
   Plus,
   Search,
+  Send,
   Settings,
   Sparkles,
   Square,
@@ -29,6 +30,8 @@ import type {
   BackupFormat,
   BackupRecord,
   ConversationEntry,
+  CopilotMigrationOptions,
+  CopilotMigrationResult,
   MigrateSourceMode,
   MoveConversationMode,
   PathRewriteRule,
@@ -37,8 +40,13 @@ import type {
   TranscriptPreviewResult,
   TranscriptSearchMatch,
   UnregisteredProjectFolder,
+  VsCodeWorkspaceMatch,
 } from '../../shared/types';
 import { formatBytes, formatTimeAgo } from '../utils';
+import {
+  CopilotMigrationModal,
+  type CopilotModalInitialState,
+} from './CopilotMigrationModal';
 
 interface ProjectsTabProps {
   projects: ProjectSummary[];
@@ -164,6 +172,10 @@ interface ProjectsTabProps {
   onSearchTranscripts?: (query: string, projectId?: string) => Promise<TranscriptSearchMatch[]>;
   onExportConversationMarkdown?: (conversationId: string) => Promise<void>;
   onOpenFile?: (filePath: string) => Promise<void>;
+  onExportToCopilot?: (options: CopilotMigrationOptions) => Promise<CopilotMigrationResult>;
+  onDetectVsCodeWorkspaces?: (
+    workspacePath?: string,
+  ) => Promise<{ matches: VsCodeWorkspaceMatch[]; vsCodeRunning: boolean }>;
   garbageCount?: number;
   onOpenCleanGarbage?: () => void;
 }
@@ -234,6 +246,8 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
   onSearchTranscripts,
   onExportConversationMarkdown,
   onOpenFile,
+  onExportToCopilot,
+  onDetectVsCodeWorkspaces,
   garbageCount,
   onOpenCleanGarbage,
 }) => {
@@ -261,6 +275,7 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
   const [transcriptConv, setTranscriptConv] = useState<ConversationEntry | null>(null);
   const [transcriptQuery, setTranscriptQuery] = useState<string>('');
   const [transcriptLoading, setTranscriptLoading] = useState<boolean>(false);
+  const [copilotModal, setCopilotModal] = useState<CopilotModalInitialState | null>(null);
 
   const [editModal, setEditModal] = useState<{
     conv: ConversationEntry;
@@ -604,6 +619,25 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
               >
                 <History size={12} /> Backups ({backups.length})
               </button>
+              {onExportToCopilot && (
+                <button
+                  className="btn sm"
+                  disabled={busy}
+                  title="Export or convert a project, conversation, backup archive, or exported .md to Copilot"
+                  onClick={() =>
+                    setCopilotModal({
+                      sourceKind: backups.some((b) => b.fileStillExists)
+                        ? 'backup_archive'
+                        : 'project',
+                      sourceFilePath: backups.find((b) => b.fileStillExists)?.archivePath,
+                      targetId: realProjects[0]?.id || projects[0]?.id,
+                      workspacePath: realProjects[0]?.workspacePaths[0],
+                    })
+                  }
+                >
+                  <Send size={12} /> To Copilot
+                </button>
+              )}
               {deletableEmptyProjects.length > 0 && (
                 <button
                   className="btn sm danger"
@@ -893,6 +927,23 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                     <Layers size={12} /> Sync .artifacts/
                   </button>
                 )}
+                {onExportToCopilot && (
+                  <button
+                    className="btn sm"
+                    disabled={busy}
+                    title="Export or migrate this project to VS Code GitHub Copilot or Microsoft 365 Copilot"
+                    onClick={() =>
+                      setCopilotModal({
+                        sourceKind: 'project',
+                        targetId: selectedProject.id,
+                        workspacePath: selectedProject.workspacePaths[0],
+                        label: selectedProject.name,
+                      })
+                    }
+                  >
+                    <Send size={12} /> To Copilot
+                  </button>
+                )}
                 <button
                   className="btn sm primary"
                   disabled={busy}
@@ -1095,6 +1146,22 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                 >
                   <HardDriveDownload size={12} /> Bulk Backup ({selectedUniqueConvs.length})
                 </button>
+                {onExportToCopilot && (
+                  <button
+                    className="btn sm primary"
+                    disabled={busy}
+                    title="Export selected conversations to VS Code GitHub Copilot or Microsoft 365 Copilot"
+                    onClick={() =>
+                      setCopilotModal({
+                        sourceKind: 'conversations_bulk',
+                        conversationIds: selectedUniqueConvs.map((c) => c.id),
+                        workspacePath: selectedUniqueConvs.find((c) => c.workspacePath)?.workspacePath || undefined,
+                      })
+                    }
+                  >
+                    <Send size={12} /> To Copilot ({selectedUniqueConvs.length})
+                  </button>
+                )}
                 <button
                   className="btn sm danger"
                   disabled={busy}
@@ -1310,6 +1377,23 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                       onClick={() => void onExportConversationMarkdown(c.id)}
                     >
                       <FileDown size={12} /> Export .md
+                    </button>
+                  )}
+                  {onExportToCopilot && (
+                    <button
+                      className="btn sm"
+                      disabled={busy}
+                      title="Export or migrate this conversation to VS Code GitHub Copilot or Microsoft 365 Copilot"
+                      onClick={() =>
+                        setCopilotModal({
+                          sourceKind: 'conversation',
+                          targetId: c.id,
+                          workspacePath: c.workspacePath || undefined,
+                          label: c.title,
+                        })
+                      }
+                    >
+                      <Send size={12} /> To Copilot
                     </button>
                   )}
                   {(c.childCount ?? 0) > 0 && (
@@ -2206,7 +2290,26 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                       {formatTimeAgo(b.createdAt)}
                     </div>
                   </div>
-                  <span className="badge warning tabular">{formatBytes(b.bytes)}</span>
+                  <div className="toolbar">
+                    <span className="badge warning tabular">{formatBytes(b.bytes)}</span>
+                    {onExportToCopilot && b.fileStillExists && (
+                      <button
+                        className="btn sm primary"
+                        disabled={busy}
+                        title="Convert this backup archive into a VS Code Copilot or M365 Copilot package"
+                        onClick={() => {
+                          setShowBackupsModal(false);
+                          setCopilotModal({
+                            sourceKind: 'backup_archive',
+                            sourceFilePath: b.archivePath,
+                            label: b.targetName,
+                          });
+                        }}
+                      >
+                        <Send size={11} /> To Copilot
+                      </button>
+                    )}
+                  </div>
                 </div>
               ))}
               {backups.length === 0 && (
@@ -3091,6 +3194,21 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Export / Migrate to Copilot Modal */}
+      {copilotModal && onExportToCopilot && onDetectVsCodeWorkspaces && (
+        <CopilotMigrationModal
+          initial={copilotModal}
+          projects={projects}
+          conversations={conversations}
+          backups={backups}
+          busy={busy}
+          onClose={() => setCopilotModal(null)}
+          onRunMigration={onExportToCopilot}
+          onDetectVsCodeWorkspaces={onDetectVsCodeWorkspaces}
+          onOpenFile={onOpenFile}
+        />
       )}
     </div>
   );
