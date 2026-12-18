@@ -40,7 +40,8 @@ import type {
   TranscriptPreviewResult,
   TranscriptSearchMatch,
   UnregisteredProjectFolder,
-  VsCodeWorkspaceMatch,
+  VsCodeDetectionResult,
+  VsCodeOpenFolderResult,
 } from '../../shared/types';
 import { formatBytes, formatTimeAgo } from '../utils';
 import {
@@ -175,7 +176,12 @@ interface ProjectsTabProps {
   onExportToCopilot?: (options: CopilotMigrationOptions) => Promise<CopilotMigrationResult>;
   onDetectVsCodeWorkspaces?: (
     workspacePath?: string,
-  ) => Promise<{ matches: VsCodeWorkspaceMatch[]; vsCodeRunning: boolean }>;
+    customUserDataDir?: string,
+  ) => Promise<VsCodeDetectionResult>;
+  onOpenFolderInVsCode?: (
+    folderPath: string,
+    customUserDataDir?: string,
+  ) => Promise<VsCodeOpenFolderResult>;
   garbageCount?: number;
   onOpenCleanGarbage?: () => void;
 }
@@ -248,6 +254,7 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
   onOpenFile,
   onExportToCopilot,
   onDetectVsCodeWorkspaces,
+  onOpenFolderInVsCode,
   garbageCount,
   onOpenCleanGarbage,
 }) => {
@@ -3207,6 +3214,7 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
           onClose={() => setCopilotModal(null)}
           onRunMigration={onExportToCopilot}
           onDetectVsCodeWorkspaces={onDetectVsCodeWorkspaces}
+          onOpenFolderInVsCode={onOpenFolderInVsCode}
           onOpenFile={onOpenFile}
         />
       )}

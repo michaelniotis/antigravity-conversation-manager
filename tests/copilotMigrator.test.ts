@@ -356,7 +356,12 @@ describe('CopilotMigratorService', () => {
     expect(res.vsCodeInjectedSessions).toBe(1);
     expect(res.vsCodeStateDbBackupPath).toBeTruthy();
     expect(fs.existsSync(res.vsCodeStateDbBackupPath!)).toBe(true);
-    expect(fs.existsSync(path.join(hashDir, 'chatSessions', `${env.convId}.json`))).toBe(true);
+    const jsonlPath = path.join(hashDir, 'chatSessions', `${env.convId}.jsonl`);
+    expect(fs.existsSync(jsonlPath)).toBe(true);
+    const firstLine = JSON.parse(fs.readFileSync(jsonlPath, 'utf8').trim().split(/\r?\n/)[0]);
+    expect(firstLine.kind).toBe(0);
+    expect(firstLine.v.version).toBe(3);
+    expect(firstLine.v.sessionId).toBe(env.convId);
 
     const verifyDb = new DatabaseSync(stateDbPath, { readOnly: true });
     const row = verifyDb
@@ -498,5 +503,134 @@ describe('CopilotMigratorService', () => {
     expect(dryRes.dryRun).toBe(true);
     expect(dryRes.plannedFiles.length).toBeGreaterThan(3);
     expect(fs.existsSync(dryOut)).toBe(false);
+  });
+
+  it('detects all VS Code workspaces, multi-root .code-workspace files, and Global Empty Window even when Antigravity folder is unmatched', async () => {
+    const env = createCopilotFixture();
+    const fakeUserDir = path.join(env.root, 'FakeCodeUser');
+    const fakeWsStorage = path.join(fakeUserDir, 'workspaceStorage');
+    const fakeGlobalStorage = path.join(fakeUserDir, 'globalStorage');
+    const otherFolder = path.join(env.root, 'EpikastDemo');
+    fs.mkdirSync(otherFolder, { recursive: true });
+
+    // Other VS Code workspace (different from env.workspaceRoot)
+    const otherHashDir = path.join(fakeWsStorage, 'hash_other');
+    fs.mkdirSync(otherHashDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(otherHashDir, 'workspace.json'),
+      JSON.stringify({ folder: pathToFolderUri(otherFolder) }),
+      'utf8',
+    );
+
+    // Multi-root .code-workspace referencing env.workspaceRoot
+    const codeWsFile = path.join(env.root, 'multi.code-workspace');
+    fs.writeFileSync(
+      codeWsFile,
+      `{\n  // Multi-root comment\n  "folders": [{ "path": "./SampleWorkspace" }],\n}\n`,
+      'utf8',
+    );
+    const multiHashDir = path.join(fakeWsStorage, 'hash_multi');
+    fs.mkdirSync(multiHashDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(multiHashDir, 'workspace.json'),
+      JSON.stringify({ workspace: pathToFolderUri(codeWsFile) }),
+      'utf8',
+    );
+
+    // Global Empty Window storage
+    fs.mkdirSync(fakeGlobalStorage, { recursive: true });
+    fs.writeFileSync(path.join(fakeGlobalStorage, 'storage.json'), '{}', 'utf8');
+
+    // Query against an unmatched folder: MUST still return all VS Code workspaces + Global Empty Window!
+    const unmatched = await env.copilotService.detectVsCodeWorkspaces(
+      path.join(env.root, 'NeverOpenedInVsCode'),
+      { overrideRoots: [{ edition: 'stable', root: fakeWsStorage, globalStorageDir: fakeGlobalStorage }] },
+    );
+    expect(unmatched.exactMatchCount).toBe(0);
+    expect(unmatched.totalWorkspaceCount).toBe(2);
+    expect(unmatched.matches.some((m) => m.matchKind === 'other_workspace' && m.workspacePath === otherFolder)).toBe(true);
+    expect(unmatched.matches.some((m) => m.matchKind === 'global_empty_window' && m.isGlobalWindow)).toBe(true);
+
+    // Query against env.workspaceRoot via customUserDataDir: must detect multi_root_match first
+    const matched = await env.copilotService.detectVsCodeWorkspaces(env.workspaceRoot, {
+      overrideRoots: [],
+      customUserDataDir: fakeUserDir,
+    });
+    expect(matched.exactMatchCount).toBe(1);
+    expect(matched.matches[0].matchKind).toBe('multi_root_match');
+    expect(matched.matches[0].isMultiRoot).toBe(true);
+  });
+
+  it('injects into VS Code Global Empty Window without touching workspace .github/ and supports legacy .json format override', async () => {
+    const env = createCopilotFixture();
+    const fakeUserDir = path.join(env.root, 'FakeGlobalUser');
+    const fakeWsStorage = path.join(fakeUserDir, 'workspaceStorage');
+    const fakeGlobalStorage = path.join(fakeUserDir, 'globalStorage');
+    fs.mkdirSync(fakeWsStorage, { recursive: true });
+    fs.mkdirSync(fakeGlobalStorage, { recursive: true });
+
+    const globalStateDb = path.join(fakeGlobalStorage, 'state.vscdb');
+    const db = new DatabaseSync(globalStateDb);
+    db.exec('CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB);');
+    db.prepare('INSERT INTO ItemTable (key, value) VALUES (?, ?)').run('workbench.theme', '"vs-dark"');
+    db.close();
+
+    const portableOut = path.join(env.root, 'global-handoff-out');
+    const res = await env.copilotService.exportOrMigrate(
+      {
+        sourceKind: 'conversation',
+        targetId: env.convId,
+        targetPlatform: 'vscode_copilot',
+        deliveryMode: 'direct_vscode_storage',
+        useGlobalEmptyWindow: true,
+        outputDir: portableOut,
+      },
+      {
+        vsCodeStorageRoots: [
+          { edition: 'stable', root: fakeWsStorage, globalStorageDir: fakeGlobalStorage },
+        ],
+      },
+    );
+
+    expect(res.vsCodeInjectedSessions).toBe(1);
+    expect(
+      fs.existsSync(path.join(fakeGlobalStorage, 'emptyWindowChatSessions', `${env.convId}.jsonl`)),
+    ).toBe(true);
+    // Original workspace must NOT have .github/ created
+    expect(fs.existsSync(path.join(env.workspaceRoot, '.github'))).toBe(false);
+
+    // Existing global state.vscdb key must remain intact alongside chat.ChatSessionStore.index
+    const verifyDb = new DatabaseSync(globalStateDb, { readOnly: true });
+    const themeRow = verifyDb
+      .prepare(`SELECT value FROM ItemTable WHERE key = 'workbench.theme'`)
+      .get() as { value: string };
+    const indexRow = verifyDb
+      .prepare(`SELECT value FROM ItemTable WHERE key = 'chat.ChatSessionStore.index'`)
+      .get() as { value: string };
+    verifyDb.close();
+    expect(themeRow.value).toBe('"vs-dark"');
+    expect(JSON.parse(indexRow.value).entries[env.convId].title).toBe('API Refactor Session');
+
+    // Legacy .json format override check
+    const legacyRes = await env.copilotService.exportOrMigrate(
+      {
+        sourceKind: 'conversation',
+        targetId: env.convId,
+        targetPlatform: 'vscode_copilot',
+        deliveryMode: 'direct_vscode_storage',
+        useGlobalEmptyWindow: true,
+        vsCodeSessionFormat: 'json',
+        outputDir: path.join(env.root, 'global-legacy-out'),
+      },
+      {
+        vsCodeStorageRoots: [
+          { edition: 'stable', root: fakeWsStorage, globalStorageDir: fakeGlobalStorage },
+        ],
+      },
+    );
+    expect(legacyRes.vsCodeInjectedSessions).toBe(1);
+    expect(
+      fs.existsSync(path.join(fakeGlobalStorage, 'emptyWindowChatSessions', `${env.convId}.json`)),
+    ).toBe(true);
   });
 });

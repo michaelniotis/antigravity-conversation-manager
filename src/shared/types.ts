@@ -1,4 +1,4 @@
-export const APP_VERSION = '1.3.0';
+export const APP_VERSION = '1.3.1';
 
 export type TabId =
   | 'dashboard'
@@ -615,16 +615,45 @@ export type CopilotDeliveryMode =
 export type CopilotToolCallDetail = 'concise' | 'full' | 'omit';
 export type CopilotOutputPackage = 'folder' | 'zip';
 
+export type VsCodeMatchKind =
+  | 'exact_match'
+  | 'multi_root_match'
+  | 'other_workspace'
+  | 'global_empty_window';
+
 export interface VsCodeWorkspaceMatch {
+  id: string;
   edition: 'stable' | 'insiders' | 'custom';
+  matchKind: VsCodeMatchKind;
   storageDir: string;
   chatSessionsDir: string;
   stateDbPath: string;
   workspaceUri: string;
   workspacePath: string;
+  workspaceFolderPaths: string[];
+  isMultiRoot: boolean;
+  isGlobalWindow: boolean;
   hasExistingSessions: boolean;
   existingSessionCount: number;
+  sessionFileFormat: 'jsonl' | 'json';
+  lastModifiedMs: number;
   vsCodeRunning: boolean;
+}
+
+export interface VsCodeDetectionResult {
+  matches: VsCodeWorkspaceMatch[];
+  exactMatchCount: number;
+  totalWorkspaceCount: number;
+  vsCodeRunning: boolean;
+  vsCodeCliPath: string | null;
+  scannedRoots: string[];
+}
+
+export interface VsCodeOpenFolderResult {
+  launched: boolean;
+  cliPath: string | null;
+  detection: VsCodeDetectionResult;
+  message: string;
 }
 
 export interface CopilotMigrationOptions {
@@ -638,6 +667,9 @@ export interface CopilotMigrationOptions {
   outputDir?: string;
   targetWorkspacePath?: string;
   vsCodeStorageDir?: string;
+  vsCodeUserDataDir?: string;
+  useGlobalEmptyWindow?: boolean;
+  vsCodeSessionFormat?: 'auto' | 'jsonl' | 'json';
   toolCallDetail?: CopilotToolCallDetail;
   includeBrainArtifacts?: boolean;
   includeMedia?: boolean;

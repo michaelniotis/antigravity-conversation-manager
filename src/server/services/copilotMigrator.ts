@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
 import type {
@@ -14,6 +14,9 @@ import type {
   CopilotOutputPackage,
   CopilotTargetPlatform,
   CopilotToolCallDetail,
+  VsCodeDetectionResult,
+  VsCodeMatchKind,
+  VsCodeOpenFolderResult,
   VsCodeWorkspaceMatch,
 } from '../../shared/types.js';
 import {
@@ -1086,98 +1089,453 @@ export class CopilotMigratorService {
     }
   }
 
-  getDefaultVsCodeStorageRoots(): Array<{ edition: 'stable' | 'insiders'; root: string }> {
-    const roots: Array<{ edition: 'stable' | 'insiders'; root: string }> = [];
+  getDefaultVsCodeUserDirs(): Array<{ edition: 'stable' | 'insiders'; userDir: string }> {
+    const dirs: Array<{ edition: 'stable' | 'insiders'; userDir: string }> = [];
     if (process.platform === 'win32') {
       const appData = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
-      roots.push(
-        { edition: 'stable', root: path.join(appData, 'Code', 'User', 'workspaceStorage') },
-        { edition: 'insiders', root: path.join(appData, 'Code - Insiders', 'User', 'workspaceStorage') },
+      dirs.push(
+        { edition: 'stable', userDir: path.join(appData, 'Code', 'User') },
+        { edition: 'insiders', userDir: path.join(appData, 'Code - Insiders', 'User') },
       );
     } else if (process.platform === 'darwin') {
       const appSupport = path.join(os.homedir(), 'Library', 'Application Support');
-      roots.push(
-        { edition: 'stable', root: path.join(appSupport, 'Code', 'User', 'workspaceStorage') },
-        { edition: 'insiders', root: path.join(appSupport, 'Code - Insiders', 'User', 'workspaceStorage') },
+      dirs.push(
+        { edition: 'stable', userDir: path.join(appSupport, 'Code', 'User') },
+        { edition: 'insiders', userDir: path.join(appSupport, 'Code - Insiders', 'User') },
       );
     } else {
       const cfgHome = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
-      roots.push(
-        { edition: 'stable', root: path.join(cfgHome, 'Code', 'User', 'workspaceStorage') },
-        { edition: 'insiders', root: path.join(cfgHome, 'Code - Insiders', 'User', 'workspaceStorage') },
+      dirs.push(
+        { edition: 'stable', userDir: path.join(cfgHome, 'Code', 'User') },
+        { edition: 'insiders', userDir: path.join(cfgHome, 'Code - Insiders', 'User') },
       );
     }
-    return roots;
+    return dirs;
+  }
+
+  getDefaultVsCodeStorageRoots(): Array<{ edition: 'stable' | 'insiders'; root: string }> {
+    return this.getDefaultVsCodeUserDirs().map((d) => ({
+      edition: d.edition,
+      root: path.join(d.userDir, 'workspaceStorage'),
+    }));
+  }
+
+  async findVsCodeCli(): Promise<string | null> {
+    if (process.platform === 'win32') {
+      const localApp = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+      const programFiles = process.env.ProgramFiles || 'C:\\Program Files';
+      const candidates = [
+        path.join(localApp, 'Programs', 'Microsoft VS Code', 'bin', 'code.cmd'),
+        path.join(localApp, 'Programs', 'Microsoft VS Code', 'Code.exe'),
+        path.join(programFiles, 'Microsoft VS Code', 'bin', 'code.cmd'),
+        path.join(programFiles, 'Microsoft VS Code', 'Code.exe'),
+        path.join(localApp, 'Programs', 'Microsoft VS Code Insiders', 'bin', 'code-insiders.cmd'),
+        path.join(localApp, 'Programs', 'Microsoft VS Code Insiders', 'Code - Insiders.exe'),
+      ];
+      for (const c of candidates) {
+        if (fs.existsSync(c)) return c;
+      }
+      try {
+        const { stdout } = await execFileAsync('where.exe', ['code'], {
+          windowsHide: true,
+          timeout: 3000,
+        });
+        const first = stdout
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .find(Boolean);
+        if (first && fs.existsSync(first)) return first;
+      } catch {
+        // not on PATH
+      }
+      return null;
+    }
+
+    for (const cmd of ['code', 'code-insiders']) {
+      try {
+        const { stdout } = await execFileAsync('which', [cmd], { timeout: 3000 });
+        const found = stdout.trim().split(/\r?\n/)[0];
+        if (found && fs.existsSync(found)) return found;
+      } catch {
+        // try next
+      }
+    }
+    return null;
+  }
+
+  private resolveCustomVsCodeRoot(customPath: string): {
+    workspaceStorageDir: string;
+    globalStorageDir: string | null;
+  } {
+    const resolved = path.resolve(customPath.trim());
+    const base = path.basename(resolved).toLowerCase();
+    if (base === 'workspacestorage') {
+      const parentGlobal = path.join(path.dirname(resolved), 'globalStorage');
+      return {
+        workspaceStorageDir: resolved,
+        globalStorageDir: fs.existsSync(parentGlobal) ? parentGlobal : null,
+      };
+    }
+    if (base === 'user' || fs.existsSync(path.join(resolved, 'workspaceStorage'))) {
+      return {
+        workspaceStorageDir: path.join(resolved, 'workspaceStorage'),
+        globalStorageDir: path.join(resolved, 'globalStorage'),
+      };
+    }
+    // User Data root (e.g. portable data/user-data or --user-data-dir)
+    const nestedUser = path.join(resolved, 'User');
+    if (fs.existsSync(nestedUser)) {
+      return {
+        workspaceStorageDir: path.join(nestedUser, 'workspaceStorage'),
+        globalStorageDir: path.join(nestedUser, 'globalStorage'),
+      };
+    }
+    return {
+      workspaceStorageDir: resolved,
+      globalStorageDir: null,
+    };
+  }
+
+  private parseCodeWorkspaceFolders(codeWorkspaceFile: string): string[] {
+    if (!fs.existsSync(codeWorkspaceFile)) return [];
+    try {
+      const raw = fs.readFileSync(codeWorkspaceFile, 'utf8');
+      const cleaned = raw
+        .replace(/\/\*[\s\S]*?\*\//g, '')
+        .replace(/^\s*\/\/.*$/gm, '')
+        .replace(/,\s*([}\]])/g, '$1');
+      const obj = JSON.parse(cleaned) as { folders?: Array<{ path?: string; uri?: string }> };
+      const baseDir = path.dirname(codeWorkspaceFile);
+      const out: string[] = [];
+      for (const f of obj.folders ?? []) {
+        if (f.uri) {
+          const p = folderUriToPath(f.uri);
+          if (p) out.push(path.resolve(p));
+        } else if (f.path) {
+          out.push(path.resolve(baseDir, f.path));
+        }
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  }
+
+  private inspectChatSessionsDir(dirPath: string): {
+    count: number;
+    format: 'jsonl' | 'json';
+    latestMtimeMs: number;
+  } {
+    if (!fs.existsSync(dirPath)) {
+      return { count: 0, format: 'jsonl', latestMtimeMs: 0 };
+    }
+    try {
+      const files = fs
+        .readdirSync(dirPath, { withFileTypes: true })
+        .filter((e) => e.isFile() && (e.name.endsWith('.json') || e.name.endsWith('.jsonl')));
+      let jsonlCount = 0;
+      let jsonCount = 0;
+      let latestMtimeMs = 0;
+      for (const f of files) {
+        if (f.name.endsWith('.jsonl')) jsonlCount += 1;
+        else jsonCount += 1;
+        try {
+          const mt = fs.statSync(path.join(dirPath, f.name)).mtimeMs;
+          if (mt > latestMtimeMs) latestMtimeMs = mt;
+        } catch {
+          // ignore
+        }
+      }
+      return {
+        count: files.length,
+        format: jsonlCount === 0 && jsonCount > 0 ? 'json' : 'jsonl',
+        latestMtimeMs,
+      };
+    } catch {
+      return { count: 0, format: 'jsonl', latestMtimeMs: 0 };
+    }
   }
 
   async detectVsCodeWorkspaces(
     workspacePath?: string,
-    overrideRoots?: Array<{ edition: 'stable' | 'insiders' | 'custom'; root: string }>,
-  ): Promise<{ matches: VsCodeWorkspaceMatch[]; vsCodeRunning: boolean }> {
+    overrideOrOpts?:
+      | Array<{ edition: 'stable' | 'insiders' | 'custom'; root: string; globalStorageDir?: string }>
+      | {
+          customUserDataDir?: string;
+          overrideRoots?: Array<{
+            edition: 'stable' | 'insiders' | 'custom';
+            root: string;
+            globalStorageDir?: string;
+          }>;
+        },
+  ): Promise<VsCodeDetectionResult> {
+    const overrideRoots = Array.isArray(overrideOrOpts)
+      ? overrideOrOpts
+      : overrideOrOpts?.overrideRoots;
+    const customUserDataDir = Array.isArray(overrideOrOpts)
+      ? undefined
+      : overrideOrOpts?.customUserDataDir?.trim();
+
     const vsCodeRunning = overrideRoots ? false : await this.isVsCodeRunning();
-    const roots = overrideRoots ?? this.getDefaultVsCodeStorageRoots();
-    const normalizedTarget = workspacePath?.trim() ? normalizePathKey(workspacePath.trim()) : null;
-    const matches: VsCodeWorkspaceMatch[] = [];
+    const vsCodeCliPath = overrideRoots ? null : await this.findVsCodeCli();
 
-    for (const { edition, root } of roots) {
-      if (!fs.existsSync(root)) continue;
-      let entries: fs.Dirent[];
-      try {
-        entries = fs.readdirSync(root, { withFileTypes: true });
-      } catch {
-        continue;
+    const scanTargets: Array<{
+      edition: 'stable' | 'insiders' | 'custom';
+      workspaceStorageDir: string;
+      globalStorageDir: string | null;
+    }> = [];
+
+    if (overrideRoots) {
+      for (const r of overrideRoots) {
+        const inferredGlobal = path.join(path.dirname(r.root), 'globalStorage');
+        scanTargets.push({
+          edition: r.edition,
+          workspaceStorageDir: r.root,
+          globalStorageDir:
+            r.globalStorageDir ?? (fs.existsSync(inferredGlobal) ? inferredGlobal : null),
+        });
       }
-
-      for (const entry of entries) {
-        if (!entry.isDirectory()) continue;
-        const storageDir = path.join(root, entry.name);
-        const wsJsonPath = path.join(storageDir, 'workspace.json');
-        if (!fs.existsSync(wsJsonPath)) continue;
-        try {
-          const parsed = JSON.parse(fs.readFileSync(wsJsonPath, 'utf8')) as {
-            folder?: string;
-            workspace?: string;
-          };
-          const uri = parsed.folder || parsed.workspace || '';
-          if (!uri) continue;
-          const wsLocalPath = folderUriToPath(uri);
-          if (normalizedTarget && normalizePathKey(wsLocalPath) !== normalizedTarget) {
-            continue;
-          }
-          const chatSessionsDir = path.join(storageDir, 'chatSessions');
-          const stateDbPath = path.join(storageDir, 'state.vscdb');
-          let existingSessionCount = 0;
-          if (fs.existsSync(chatSessionsDir)) {
-            try {
-              existingSessionCount = fs
-                .readdirSync(chatSessionsDir)
-                .filter((f) => f.endsWith('.json') || f.endsWith('.jsonl')).length;
-            } catch {
-              existingSessionCount = 0;
-            }
-          }
-          matches.push({
-            edition,
-            storageDir,
-            chatSessionsDir,
-            stateDbPath,
-            workspaceUri: uri,
-            workspacePath: wsLocalPath,
-            hasExistingSessions: existingSessionCount > 0,
-            existingSessionCount,
-            vsCodeRunning,
-          });
-        } catch {
-          // ignore malformed workspace.json
-        }
+    } else {
+      for (const d of this.getDefaultVsCodeUserDirs()) {
+        scanTargets.push({
+          edition: d.edition,
+          workspaceStorageDir: path.join(d.userDir, 'workspaceStorage'),
+          globalStorageDir: path.join(d.userDir, 'globalStorage'),
+        });
       }
     }
 
+    if (customUserDataDir) {
+      const resolvedCustom = this.resolveCustomVsCodeRoot(customUserDataDir);
+      scanTargets.unshift({
+        edition: 'custom',
+        workspaceStorageDir: resolvedCustom.workspaceStorageDir,
+        globalStorageDir: resolvedCustom.globalStorageDir,
+      });
+    }
+
+    const normalizedTarget = workspacePath?.trim() ? normalizePathKey(workspacePath.trim()) : null;
+    const matches: VsCodeWorkspaceMatch[] = [];
+    const scannedRoots: string[] = [];
+    const seenStorageDirs = new Set<string>();
+
+    for (const target of scanTargets) {
+      const rootKey = normalizePathKey(target.workspaceStorageDir);
+      if (fs.existsSync(target.workspaceStorageDir) && !scannedRoots.includes(target.workspaceStorageDir)) {
+        scannedRoots.push(target.workspaceStorageDir);
+      }
+
+      if (fs.existsSync(target.workspaceStorageDir)) {
+        let entries: fs.Dirent[] = [];
+        try {
+          entries = fs.readdirSync(target.workspaceStorageDir, { withFileTypes: true });
+        } catch {
+          entries = [];
+        }
+
+        for (const entry of entries) {
+          if (!entry.isDirectory()) continue;
+          const storageDir = path.join(target.workspaceStorageDir, entry.name);
+          const dirKey = normalizePathKey(storageDir);
+          if (seenStorageDirs.has(dirKey)) continue;
+          const wsJsonPath = path.join(storageDir, 'workspace.json');
+          if (!fs.existsSync(wsJsonPath)) continue;
+
+          try {
+            const parsed = JSON.parse(fs.readFileSync(wsJsonPath, 'utf8')) as {
+              folder?: string;
+              workspace?: string;
+            };
+            const uri = parsed.folder || parsed.workspace || '';
+            if (!uri) continue;
+
+            const isMultiRoot = Boolean(!parsed.folder && parsed.workspace);
+            const wsLocalPath = folderUriToPath(uri);
+            const workspaceFolderPaths = isMultiRoot
+              ? this.parseCodeWorkspaceFolders(wsLocalPath)
+              : wsLocalPath
+                ? [wsLocalPath]
+                : [];
+
+            let matchKind: VsCodeMatchKind = 'other_workspace';
+            if (normalizedTarget) {
+              if (wsLocalPath && normalizePathKey(wsLocalPath) === normalizedTarget) {
+                matchKind = 'exact_match';
+              } else if (
+                workspaceFolderPaths.some((fp) => normalizePathKey(fp) === normalizedTarget)
+              ) {
+                matchKind = isMultiRoot ? 'multi_root_match' : 'exact_match';
+              }
+            }
+
+            const chatSessionsDir = path.join(storageDir, 'chatSessions');
+            const stateDbPath = path.join(storageDir, 'state.vscdb');
+            const chatInfo = this.inspectChatSessionsDir(chatSessionsDir);
+            let lastModifiedMs = chatInfo.latestMtimeMs;
+            for (const f of [stateDbPath, wsJsonPath]) {
+              try {
+                const mt = fs.statSync(f).mtimeMs;
+                if (mt > lastModifiedMs) lastModifiedMs = mt;
+              } catch {
+                // ignore
+              }
+            }
+
+            seenStorageDirs.add(dirKey);
+            matches.push({
+              id: `${target.edition}:${entry.name}`,
+              edition: target.edition,
+              matchKind,
+              storageDir,
+              chatSessionsDir,
+              stateDbPath,
+              workspaceUri: uri,
+              workspacePath: wsLocalPath,
+              workspaceFolderPaths,
+              isMultiRoot,
+              isGlobalWindow: false,
+              hasExistingSessions: chatInfo.count > 0,
+              existingSessionCount: chatInfo.count,
+              sessionFileFormat: chatInfo.format,
+              lastModifiedMs,
+              vsCodeRunning,
+            });
+          } catch {
+            // ignore malformed workspace.json
+          }
+        }
+      }
+
+      // Also detect VS Code Global / Empty Window storage (globalStorage/emptyWindowChatSessions)
+      if (target.globalStorageDir && fs.existsSync(target.globalStorageDir)) {
+        const globalKey = `global:${normalizePathKey(target.globalStorageDir)}`;
+        if (!seenStorageDirs.has(globalKey)) {
+          const stateDbPath = path.join(target.globalStorageDir, 'state.vscdb');
+          const storageJsonPath = path.join(target.globalStorageDir, 'storage.json');
+          if (fs.existsSync(stateDbPath) || fs.existsSync(storageJsonPath)) {
+            const chatSessionsDir = path.join(target.globalStorageDir, 'emptyWindowChatSessions');
+            const chatInfo = this.inspectChatSessionsDir(chatSessionsDir);
+            let lastModifiedMs = chatInfo.latestMtimeMs;
+            try {
+              if (fs.existsSync(stateDbPath)) {
+                lastModifiedMs = Math.max(lastModifiedMs, fs.statSync(stateDbPath).mtimeMs);
+              }
+            } catch {
+              // ignore
+            }
+            seenStorageDirs.add(globalKey);
+            matches.push({
+              id: `${target.edition}:global-empty-window`,
+              edition: target.edition,
+              matchKind: 'global_empty_window',
+              storageDir: target.globalStorageDir,
+              chatSessionsDir,
+              stateDbPath,
+              workspaceUri: 'vscode://empty-window',
+              workspacePath: '',
+              workspaceFolderPaths: [],
+              isMultiRoot: false,
+              isGlobalWindow: true,
+              hasExistingSessions: chatInfo.count > 0,
+              existingSessionCount: chatInfo.count,
+              sessionFileFormat: chatInfo.format,
+              lastModifiedMs,
+              vsCodeRunning,
+            });
+          }
+        }
+      }
+      void rootKey;
+    }
+
+    const kindRank: Record<VsCodeMatchKind, number> = {
+      exact_match: 0,
+      multi_root_match: 1,
+      other_workspace: 2,
+      global_empty_window: 3,
+    };
+
     matches.sort((a, b) => {
-      if (a.edition !== b.edition) return a.edition === 'stable' ? -1 : 1;
-      return b.existingSessionCount - a.existingSessionCount;
+      if (kindRank[a.matchKind] !== kindRank[b.matchKind]) {
+        return kindRank[a.matchKind] - kindRank[b.matchKind];
+      }
+      if (a.edition !== b.edition) {
+        if (a.edition === 'custom') return -1;
+        if (b.edition === 'custom') return 1;
+        return a.edition === 'stable' ? -1 : 1;
+      }
+      if (b.existingSessionCount !== a.existingSessionCount) {
+        return b.existingSessionCount - a.existingSessionCount;
+      }
+      return b.lastModifiedMs - a.lastModifiedMs;
     });
-    return { matches, vsCodeRunning };
+
+    const exactMatchCount = matches.filter(
+      (m) => m.matchKind === 'exact_match' || m.matchKind === 'multi_root_match',
+    ).length;
+    const totalWorkspaceCount = matches.filter((m) => !m.isGlobalWindow).length;
+
+    return {
+      matches,
+      exactMatchCount,
+      totalWorkspaceCount,
+      vsCodeRunning,
+      vsCodeCliPath,
+      scannedRoots,
+    };
+  }
+
+  async openFolderInVsCode(
+    folderPath: string,
+    customUserDataDir?: string,
+  ): Promise<VsCodeOpenFolderResult> {
+    const resolved = path.resolve(folderPath.trim());
+    if (!fs.existsSync(resolved)) {
+      throw new Error(`Target folder does not exist on disk: ${resolved}`);
+    }
+    const cliPath = await this.findVsCodeCli();
+    if (!cliPath) {
+      const detection = await this.detectVsCodeWorkspaces(resolved, { customUserDataDir });
+      return {
+        launched: false,
+        cliPath: null,
+        detection,
+        message:
+          'Could not locate VS Code CLI (code / Code.exe). Open the folder manually in Visual Studio Code, then click Rescan.',
+      };
+    }
+
+    const args = ['--new-window', resolved];
+    const isCmd = cliPath.toLowerCase().endsWith('.cmd') || cliPath.toLowerCase().endsWith('.bat');
+    const child = isCmd
+      ? spawn('cmd.exe', ['/c', cliPath, ...args], {
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: true,
+        })
+      : spawn(cliPath, args, {
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: false,
+        });
+    child.unref();
+
+    // Poll briefly so VS Code has a chance to register workspaceStorage/<hash>
+    let detection = await this.detectVsCodeWorkspaces(resolved, { customUserDataDir });
+    for (let attempt = 0; attempt < 4 && detection.exactMatchCount === 0; attempt += 1) {
+      await new Promise((r) => setTimeout(r, 800));
+      detection = await this.detectVsCodeWorkspaces(resolved, { customUserDataDir });
+    }
+
+    return {
+      launched: true,
+      cliPath,
+      detection,
+      message:
+        detection.exactMatchCount > 0
+          ? `Opened "${resolved}" in VS Code and detected its new workspaceStorage folder. Close VS Code before injecting into state.vscdb.`
+          : `Launched VS Code for "${resolved}". Once the folder finishes loading in VS Code, click Rescan (then close VS Code before direct injection).`,
+    };
   }
 
   private async loadSourceBundle(options: CopilotMigrationOptions): Promise<NormalizedMigrationBundle> {
@@ -1529,6 +1887,7 @@ export class CopilotMigratorService {
     const targetWs = options.targetWorkspacePath?.trim() || bundle.workspacePath;
     if (
       options.targetPlatform === 'vscode_copilot' &&
+      !options.useGlobalEmptyWindow &&
       (deliveryMode === 'direct_workspace' || deliveryMode === 'direct_vscode_storage') &&
       targetWs
     ) {
@@ -1551,8 +1910,20 @@ export class CopilotMigratorService {
   }
 
   private injectSessionsIntoVsCode(
-    vsCodeStorageDir: string,
-    sessions: Array<{ sessionUuid: string; title: string; lastMessageDate: number; jsonText: string }>,
+    target: {
+      storageDir: string;
+      chatSessionsDir: string;
+      stateDbPath: string;
+      isGlobalWindow: boolean;
+      sessionFileFormat: 'jsonl' | 'json';
+    },
+    sessions: Array<{
+      sessionUuid: string;
+      title: string;
+      lastMessageDate: number;
+      sessionObj: Record<string, unknown>;
+      jsonText: string;
+    }>,
     dryRun: boolean,
   ): {
     actions: CopilotMigrationFileAction[];
@@ -1562,13 +1933,18 @@ export class CopilotMigratorService {
   } {
     const actions: CopilotMigrationFileAction[] = [];
     const warnings: string[] = [];
-    const chatSessionsDir = path.join(vsCodeStorageDir, 'chatSessions');
-    const stateDbPath = path.join(vsCodeStorageDir, 'state.vscdb');
+    const { chatSessionsDir, stateDbPath, isGlobalWindow, sessionFileFormat } = target;
+    const relFolder = isGlobalWindow ? 'emptyWindowChatSessions' : 'chatSessions';
     let stateDbBackupPath: string | null = null;
     let injectedCount = 0;
 
     for (const sess of sessions) {
-      const destFile = path.join(chatSessionsDir, `${sess.sessionUuid}.json`);
+      const ext = sessionFileFormat === 'jsonl' ? 'jsonl' : 'json';
+      const payloadText =
+        sessionFileFormat === 'jsonl'
+          ? `${JSON.stringify({ kind: 0, v: sess.sessionObj })}\n`
+          : sess.jsonText;
+      const destFile = path.join(chatSessionsDir, `${sess.sessionUuid}.${ext}`);
       const exists = fs.existsSync(destFile);
       let backupPath: string | undefined;
       if (!dryRun) {
@@ -1576,15 +1952,15 @@ export class CopilotMigratorService {
         if (exists) {
           backupPath = makeBackupCopy(destFile);
         }
-        fs.writeFileSync(destFile, sess.jsonText, 'utf8');
+        fs.writeFileSync(destFile, payloadText, 'utf8');
         injectedCount += 1;
       }
       actions.push({
-        relativePath: `chatSessions/${sess.sessionUuid}.json`,
+        relativePath: `${relFolder}/${sess.sessionUuid}.${ext}`,
         absolutePath: destFile,
         action: exists ? 'overwrite_with_backup' : 'create',
         category: 'chat_session',
-        bytesEstimate: Buffer.byteLength(sess.jsonText, 'utf8'),
+        bytesEstimate: Buffer.byteLength(payloadText, 'utf8'),
         backupPath,
       });
     }
@@ -1654,7 +2030,7 @@ export class CopilotMigratorService {
         }
       }
       actions.push({
-        relativePath: 'state.vscdb (chat.ChatSessionStore.index)',
+        relativePath: `${isGlobalWindow ? 'globalStorage/' : ''}state.vscdb (chat.ChatSessionStore.index)`,
         absolutePath: stateDbPath,
         action: 'inject_sqlite',
         category: 'chat_session',
@@ -1663,7 +2039,7 @@ export class CopilotMigratorService {
       });
     } else {
       warnings.push(
-        `VS Code state.vscdb not found at ${stateDbPath}; wrote chatSessions/*.json only. Use "Chat: Import Chat..." in VS Code if sessions do not auto-index.`,
+        `VS Code state.vscdb not found at ${stateDbPath}; wrote ${relFolder}/*.${sessionFileFormat} only. Use "Chat: Import Chat..." in VS Code if sessions do not auto-index.`,
       );
     }
 
@@ -1673,13 +2049,21 @@ export class CopilotMigratorService {
   async exportOrMigrate(
     options: CopilotMigrationOptions,
     internalHooks?: {
-      vsCodeStorageRoots?: Array<{ edition: 'stable' | 'insiders' | 'custom'; root: string }>;
+      vsCodeStorageRoots?: Array<{
+        edition: 'stable' | 'insiders' | 'custom';
+        root: string;
+        globalStorageDir?: string;
+      }>;
     },
   ): Promise<CopilotMigrationResult> {
     const dryRun = Boolean(options.dryRun);
     const targetPlatform: CopilotTargetPlatform = options.targetPlatform;
     const deliveryMode: CopilotDeliveryMode =
       targetPlatform === 'm365_copilot' ? 'portable_export' : options.deliveryMode;
+    const useGlobalWindow =
+      targetPlatform === 'vscode_copilot' &&
+      deliveryMode === 'direct_vscode_storage' &&
+      Boolean(options.useGlobalEmptyWindow);
     const outputPackage: CopilotOutputPackage =
       deliveryMode === 'portable_export' ? (options.outputPackage ?? 'folder') : 'folder';
 
@@ -1689,6 +2073,7 @@ export class CopilotMigratorService {
       const outputDir = this.resolveOutputDir(options, bundle, deliveryMode);
       const isDirectWorkspace =
         targetPlatform === 'vscode_copilot' &&
+        !useGlobalWindow &&
         (deliveryMode === 'direct_workspace' || deliveryMode === 'direct_vscode_storage');
       const requesterUsername =
         options.requesterUsername?.trim() || os.userInfo().username || 'user';
@@ -1701,6 +2086,7 @@ export class CopilotMigratorService {
         sessionUuid: string;
         title: string;
         lastMessageDate: number;
+        sessionObj: Record<string, unknown>;
         jsonText: string;
       }> = [];
 
@@ -1731,6 +2117,7 @@ export class CopilotMigratorService {
             sessionUuid: conv.sessionUuid,
             title: conv.title,
             lastMessageDate: conv.updatedAtMs,
+            sessionObj,
             jsonText,
           });
 
@@ -2036,30 +2423,99 @@ export class CopilotMigratorService {
         });
       }
 
-      // Optional VS Code workspaceStorage injection
+      // Optional VS Code workspaceStorage / globalStorage injection
       let vsCodeInjectedSessions = 0;
       let vsCodeStateDbBackupPath: string | null = null;
       if (targetPlatform === 'vscode_copilot' && deliveryMode === 'direct_vscode_storage') {
-        let storageDir = options.vsCodeStorageDir?.trim() || '';
         const targetWs = options.targetWorkspacePath?.trim() || bundle.workspacePath || outputDir;
-        const detected = await this.detectVsCodeWorkspaces(
-          targetWs,
-          internalHooks?.vsCodeStorageRoots,
-        );
+        const detected = await this.detectVsCodeWorkspaces(targetWs, {
+          customUserDataDir: options.vsCodeUserDataDir,
+          overrideRoots: internalHooks?.vsCodeStorageRoots,
+        });
         if (detected.vsCodeRunning) {
           warnings.push(
             'Visual Studio Code appears to be running. Close VS Code before applying direct workspaceStorage injection so state.vscdb is not overwritten by VS Code on exit.',
           );
         }
-        if (!storageDir) {
-          storageDir = detected.matches[0]?.storageDir || '';
+
+        let resolvedTarget: {
+          storageDir: string;
+          chatSessionsDir: string;
+          stateDbPath: string;
+          isGlobalWindow: boolean;
+          sessionFileFormat: 'jsonl' | 'json';
+        } | null = null;
+
+        const explicitStorageDir = options.vsCodeStorageDir?.trim();
+        if (explicitStorageDir) {
+          const matched = detected.matches.find(
+            (m) => normalizePathKey(m.storageDir) === normalizePathKey(explicitStorageDir),
+          );
+          if (matched) {
+            resolvedTarget = {
+              storageDir: matched.storageDir,
+              chatSessionsDir: matched.chatSessionsDir,
+              stateDbPath: matched.stateDbPath,
+              isGlobalWindow: matched.isGlobalWindow,
+              sessionFileFormat: matched.sessionFileFormat,
+            };
+          } else {
+            const isGlobal =
+              Boolean(options.useGlobalEmptyWindow) ||
+              path.basename(explicitStorageDir).toLowerCase() === 'globalstorage';
+            const chatDir = path.join(
+              explicitStorageDir,
+              isGlobal ? 'emptyWindowChatSessions' : 'chatSessions',
+            );
+            resolvedTarget = {
+              storageDir: explicitStorageDir,
+              chatSessionsDir: chatDir,
+              stateDbPath: path.join(explicitStorageDir, 'state.vscdb'),
+              isGlobalWindow: isGlobal,
+              sessionFileFormat: this.inspectChatSessionsDir(chatDir).format,
+            };
+          }
+        } else if (useGlobalWindow) {
+          const globalMatch = detected.matches.find((m) => m.isGlobalWindow);
+          if (globalMatch) {
+            resolvedTarget = {
+              storageDir: globalMatch.storageDir,
+              chatSessionsDir: globalMatch.chatSessionsDir,
+              stateDbPath: globalMatch.stateDbPath,
+              isGlobalWindow: true,
+              sessionFileFormat: globalMatch.sessionFileFormat,
+            };
+          }
+        } else {
+          const exactMatch = detected.matches.find(
+            (m) => m.matchKind === 'exact_match' || m.matchKind === 'multi_root_match',
+          );
+          if (exactMatch) {
+            resolvedTarget = {
+              storageDir: exactMatch.storageDir,
+              chatSessionsDir: exactMatch.chatSessionsDir,
+              stateDbPath: exactMatch.stateDbPath,
+              isGlobalWindow: false,
+              sessionFileFormat: exactMatch.sessionFileFormat,
+            };
+          }
         }
-        if (!storageDir) {
+
+        if (!resolvedTarget) {
           warnings.push(
-            `Could not auto-detect a VS Code workspaceStorage folder for "${targetWs}". Open this folder once in VS Code first, or use "Chat: Import Chat..." with the exported .copilot-chat.json files.`,
+            `No VS Code workspaceStorage hash matches "${targetWs}" yet (found ${detected.totalWorkspaceCount} other VS Code workspace(s)). Click "Open in VS Code & Rescan", pick a detected VS Code workspace/Global Window, or import the portable .copilot-chat.json via "Chat: Import Chat...".`,
           );
         } else {
-          const inj = this.injectSessionsIntoVsCode(storageDir, vsCodeSessionsToInject, dryRun);
+          const formatOverride = options.vsCodeSessionFormat;
+          const finalFormat: 'jsonl' | 'json' =
+            formatOverride === 'jsonl' || formatOverride === 'json'
+              ? formatOverride
+              : resolvedTarget.sessionFileFormat;
+          const inj = this.injectSessionsIntoVsCode(
+            { ...resolvedTarget, sessionFileFormat: finalFormat },
+            vsCodeSessionsToInject,
+            dryRun,
+          );
           plannedFiles.push(...inj.actions);
           vsCodeInjectedSessions = inj.injectedCount;
           vsCodeStateDbBackupPath = inj.stateDbBackupPath;

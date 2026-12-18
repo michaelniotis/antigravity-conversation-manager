@@ -1971,6 +1971,9 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
         outputDir: z.string().optional(),
         targetWorkspacePath: z.string().optional(),
         vsCodeStorageDir: z.string().optional(),
+        vsCodeUserDataDir: z.string().optional(),
+        useGlobalEmptyWindow: z.boolean().optional(),
+        vsCodeSessionFormat: z.enum(['auto', 'jsonl', 'json']).optional(),
         toolCallDetail: z.enum(['concise', 'full', 'omit']).optional(),
         includeBrainArtifacts: z.boolean().optional(),
         includeMedia: z.boolean().optional(),
@@ -2011,28 +2014,72 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
     server,
     'app_detect_vscode_workspaces',
     {
-      title: 'Detect VS Code workspaceStorage Folders (App Only)',
+      title: 'Detect VS Code Workspaces & Storage Folders (App Only)',
       description:
-        'Scans VS Code Stable and Insiders workspaceStorage directories to match a project folder and reports whether VS Code is currently running.',
+        'Scans VS Code Stable, Insiders, custom User Data directories, multi-root .code-workspace files, and Global Empty Window storage, returning all detected VS Code targets ranked by match against workspacePath.',
       inputSchema: {
         workspacePath: z.string().optional(),
+        customUserDataDir: z.string().optional(),
       },
       _meta: {
         ui: { visibility: ['app'] },
       },
     },
     async (args) => {
-      const detected = await copilotMigratorService.detectVsCodeWorkspaces(args.workspacePath);
+      const detected = await copilotMigratorService.detectVsCodeWorkspaces(args.workspacePath, {
+        customUserDataDir: args.customUserDataDir,
+      });
       return {
         content: [
           {
             type: 'text',
-            text: `Detected ${detected.matches.length} VS Code workspaceStorage match(es) (VS Code running: ${detected.vsCodeRunning ? 'yes' : 'no'}).`,
+            text: `Detected ${detected.matches.length} VS Code target(s) (${detected.exactMatchCount} exact match, ${detected.totalWorkspaceCount} workspace(s), VS Code running: ${detected.vsCodeRunning ? 'yes' : 'no'}).`,
           },
         ],
         structuredContent: {
           matches: detected.matches,
+          exactMatchCount: detected.exactMatchCount,
+          totalWorkspaceCount: detected.totalWorkspaceCount,
           vsCodeRunning: detected.vsCodeRunning,
+          vsCodeCliPath: detected.vsCodeCliPath,
+          scannedRoots: detected.scannedRoots,
+        },
+      };
+    },
+  );
+
+  registerAppTool(
+    server,
+    'app_open_folder_in_vscode',
+    {
+      title: 'Open Folder in VS Code & Rescan Storage (App Only)',
+      description:
+        'Launches Visual Studio Code on the specified project folder so VS Code initializes its workspaceStorage hash, then rescans VS Code workspaces.',
+      inputSchema: {
+        folderPath: z.string().min(1),
+        customUserDataDir: z.string().optional(),
+      },
+      _meta: {
+        ui: { visibility: ['app'] },
+      },
+    },
+    async (args) => {
+      const result = await copilotMigratorService.openFolderInVsCode(
+        args.folderPath,
+        args.customUserDataDir,
+      );
+      return {
+        content: [
+          {
+            type: 'text',
+            text: result.message,
+          },
+        ],
+        structuredContent: {
+          launched: result.launched,
+          cliPath: result.cliPath,
+          detection: result.detection,
+          message: result.message,
         },
       };
     },

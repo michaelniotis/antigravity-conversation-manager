@@ -37,7 +37,8 @@ import type {
   TranscriptSearchMatch,
   UpdateScheduledTaskInput,
   VaultSkillsOverview,
-  VsCodeWorkspaceMatch,
+  VsCodeDetectionResult,
+  VsCodeOpenFolderResult,
 } from '../shared/types';
 import { APP_VERSION } from '../shared/types';
 import { extractStructured, GITHUB_URL, openExternalUrl, openFileInAuxPane } from './utils';
@@ -1277,15 +1278,31 @@ export const App: React.FC = () => {
               }
               return res.result;
             }}
-            onDetectVsCodeWorkspaces={async (workspacePath?: string) => {
-              const res = await callAppTool<{
-                matches?: VsCodeWorkspaceMatch[];
-                vsCodeRunning?: boolean;
-              }>('app_detect_vscode_workspaces', { workspacePath });
+            onDetectVsCodeWorkspaces={async (workspacePath?: string, customUserDataDir?: string) => {
+              const res = await callAppTool<Partial<VsCodeDetectionResult>>(
+                'app_detect_vscode_workspaces',
+                { workspacePath, customUserDataDir },
+              );
               return {
                 matches: res?.matches ?? [],
+                exactMatchCount: res?.exactMatchCount ?? 0,
+                totalWorkspaceCount: res?.totalWorkspaceCount ?? 0,
                 vsCodeRunning: Boolean(res?.vsCodeRunning),
+                vsCodeCliPath: res?.vsCodeCliPath ?? null,
+                scannedRoots: res?.scannedRoots ?? [],
               };
+            }}
+            onOpenFolderInVsCode={async (folderPath: string, customUserDataDir?: string) => {
+              const res = await callAppTool<VsCodeOpenFolderResult>(
+                'app_open_folder_in_vscode',
+                { folderPath, customUserDataDir },
+              );
+              if (!res) throw new Error('Failed to launch VS Code for folder.');
+              setToast({
+                kind: res.launched ? 'info' : 'warning',
+                text: res.message,
+              });
+              return res;
             }}
           />
         )}

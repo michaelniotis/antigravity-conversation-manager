@@ -1,11 +1,15 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  ExternalLink,
   Eye,
   FileArchive,
   FileText,
   FolderOutput,
+  RefreshCw,
   Rocket,
   Send,
   X,
@@ -21,6 +25,8 @@ import type {
   CopilotTargetPlatform,
   CopilotToolCallDetail,
   ProjectSummary,
+  VsCodeDetectionResult,
+  VsCodeOpenFolderResult,
   VsCodeWorkspaceMatch,
 } from '../../shared/types';
 import { formatBytes } from '../utils';
@@ -44,8 +50,17 @@ interface CopilotMigrationModalProps {
   onRunMigration: (options: CopilotMigrationOptions) => Promise<CopilotMigrationResult>;
   onDetectVsCodeWorkspaces: (
     workspacePath?: string,
-  ) => Promise<{ matches: VsCodeWorkspaceMatch[]; vsCodeRunning: boolean }>;
+    customUserDataDir?: string,
+  ) => Promise<VsCodeDetectionResult>;
+  onOpenFolderInVsCode?: (
+    folderPath: string,
+    customUserDataDir?: string,
+  ) => Promise<VsCodeOpenFolderResult>;
   onOpenFile?: (filePath: string) => Promise<void>;
+}
+
+function normCmp(p: string): string {
+  return p.trim().replace(/[\\/]+$/, '').toLowerCase();
 }
 
 export const CopilotMigrationModal: React.FC<CopilotMigrationModalProps> = ({
@@ -57,9 +72,13 @@ export const CopilotMigrationModal: React.FC<CopilotMigrationModalProps> = ({
   onClose,
   onRunMigration,
   onDetectVsCodeWorkspaces,
+  onOpenFolderInVsCode,
   onOpenFile,
 }) => {
-  const realProjects = useMemo(() => projects.filter((p) => !p.isVirtual), [projects]);
+  const realProjects = useMemo(
+    () => projects.filter((p) => !p.isVirtual && p.workspacePaths.length > 0),
+    [projects],
+  );
   const existingBackups = useMemo(() => backups.filter((b) => b.fileStillExists), [backups]);
 
   const [sourceKind, setSourceKind] = useState<CopilotSourceKind>(initial.sourceKind);
@@ -83,13 +102,21 @@ export const CopilotMigrationModal: React.FC<CopilotMigrationModalProps> = ({
   const [deliveryMode, setDeliveryMode] = useState<CopilotDeliveryMode>('portable_export');
   const [outputPackage, setOutputPackage] = useState<CopilotOutputPackage>('folder');
   const [outputDir, setOutputDir] = useState<string>('');
+
+  // Unified VS Code destination state
   const [targetWorkspacePath, setTargetWorkspacePath] = useState<string>(
     initial.workspacePath || '',
   );
+  const [useGlobalEmptyWindow, setUseGlobalEmptyWindow] = useState<boolean>(false);
   const [vsCodeStorageDir, setVsCodeStorageDir] = useState<string>('');
-  const [vsCodeMatches, setVsCodeMatches] = useState<VsCodeWorkspaceMatch[]>([]);
-  const [vsCodeRunning, setVsCodeRunning] = useState<boolean>(false);
+  const [vsCodeUserDataDir, setVsCodeUserDataDir] = useState<string>('');
+  const [vsCodeSessionFormat, setVsCodeSessionFormat] = useState<'auto' | 'jsonl' | 'json'>('auto');
+  const [showAdvancedVsCode, setShowAdvancedVsCode] = useState<boolean>(false);
+
+  const [detection, setDetection] = useState<VsCodeDetectionResult | null>(null);
   const [detectingVsCode, setDetectingVsCode] = useState<boolean>(false);
+  const [openingVsCode, setOpeningVsCode] = useState<boolean>(false);
+  const [vsCodeStatusNote, setVsCodeStatusNote] = useState<string | null>(null);
 
   const [toolCallDetail, setToolCallDetail] = useState<CopilotToolCallDetail>('concise');
   const [includeBrainArtifacts, setIncludeBrainArtifacts] = useState<boolean>(true);
@@ -103,7 +130,6 @@ export const CopilotMigrationModal: React.FC<CopilotMigrationModalProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [result, setResult] = useState<CopilotMigrationResult | null>(null);
 
-  // Keep targetWorkspacePath synced when user picks another project/conversation
   const inferredWorkspacePath = useMemo(() => {
     if (sourceKind === 'project') {
       const p = projects.find((x) => x.id === selectedProjectId);
@@ -118,42 +144,174 @@ export const CopilotMigrationModal: React.FC<CopilotMigrationModalProps> = ({
       return first?.workspacePath || '';
     }
     return initial.workspacePath || '';
-  }, [sourceKind, selectedProjectId, selectedConversationId, bulkIds, projects, conversations, initial.workspacePath]);
+  }, [
+    sourceKind,
+    selectedProjectId,
+    selectedConversationId,
+    bulkIds,
+    projects,
+    conversations,
+    initial.workspacePath,
+  ]);
 
-  const effectiveWorkspacePath = targetWorkspacePath.trim() || inferredWorkspacePath;
+  const effectiveWorkspacePath = useGlobalEmptyWindow
+    ? ''
+    : targetWorkspacePath.trim() || inferredWorkspacePath;
 
-  // Auto-detect VS Code workspaceStorage when Direct VS Code mode is chosen
+  const runDetection = useCallback(
+    async (wsPath?: string, customRoot?: string) => {
+      setDetectingVsCode(true);
+      try {
+        const res = await onDetectVsCodeWorkspaces(
+          wsPath?.trim() || undefined,
+          customRoot?.trim() || undefined,
+        );
+        setDetection(res);
+        return res;
+      } catch {
+        setDetection(null);
+        return null;
+      } finally {
+        setDetectingVsCode(false);
+      }
+    },
+    [onDetectVsCodeWorkspaces],
+  );
+
+  // Auto-scan VS Code whenever in Direct Workspace or Direct + workspaceStorage mode
   useEffect(() => {
-    if (targetPlatform !== 'vscode_copilot' || deliveryMode !== 'direct_vscode_storage') {
+    if (
+      targetPlatform !== 'vscode_copilot' ||
+      (deliveryMode !== 'direct_workspace' && deliveryMode !== 'direct_vscode_storage')
+    ) {
       return;
     }
-    let cancelled = false;
-    setDetectingVsCode(true);
-    onDetectVsCodeWorkspaces(effectiveWorkspacePath || undefined)
-      .then((res) => {
-        if (cancelled) return;
-        setVsCodeMatches(res.matches);
-        setVsCodeRunning(res.vsCodeRunning);
-        if (res.matches.length > 0) {
-          setVsCodeStorageDir((prev) =>
-            prev && res.matches.some((m) => m.storageDir === prev)
-              ? prev
-              : res.matches[0].storageDir,
-          );
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setVsCodeMatches([]);
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setDetectingVsCode(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [targetPlatform, deliveryMode, effectiveWorkspacePath, onDetectVsCodeWorkspaces]);
+    void runDetection(effectiveWorkspacePath, vsCodeUserDataDir);
+  }, [targetPlatform, deliveryMode, effectiveWorkspacePath, vsCodeUserDataDir, runDetection]);
+
+  const vsCodeMatches = detection?.matches ?? [];
+  const exactMatches = useMemo(
+    () =>
+      vsCodeMatches.filter(
+        (m) => m.matchKind === 'exact_match' || m.matchKind === 'multi_root_match',
+      ),
+    [vsCodeMatches],
+  );
+  const otherVsCodeWorkspaces = useMemo(
+    () => vsCodeMatches.filter((m) => m.matchKind === 'other_workspace'),
+    [vsCodeMatches],
+  );
+  const globalWindowMatches = useMemo(
+    () => vsCodeMatches.filter((m) => m.isGlobalWindow),
+    [vsCodeMatches],
+  );
+
+  // Resolve the currently linked VS Code storage match (explicit override, global window, or auto-matched)
+  const linkedVsCodeMatch: VsCodeWorkspaceMatch | null = useMemo(() => {
+    if (vsCodeStorageDir.trim()) {
+      const byDir = vsCodeMatches.find(
+        (m) => normCmp(m.storageDir) === normCmp(vsCodeStorageDir),
+      );
+      if (byDir) return byDir;
+    }
+    if (useGlobalEmptyWindow) {
+      return globalWindowMatches[0] ?? null;
+    }
+    if (exactMatches.length > 0) {
+      return exactMatches[0];
+    }
+    if (effectiveWorkspacePath) {
+      const byPath = vsCodeMatches.find(
+        (m) =>
+          !m.isGlobalWindow &&
+          (normCmp(m.workspacePath) === normCmp(effectiveWorkspacePath) ||
+            m.workspaceFolderPaths.some((fp) => normCmp(fp) === normCmp(effectiveWorkspacePath))),
+      );
+      if (byPath) return byPath;
+    }
+    return null;
+  }, [
+    vsCodeStorageDir,
+    vsCodeMatches,
+    useGlobalEmptyWindow,
+    globalWindowMatches,
+    exactMatches,
+    effectiveWorkspacePath,
+  ]);
+
+  const selectVsCodeMatch = (match: VsCodeWorkspaceMatch) => {
+    setResult(null);
+    setVsCodeStatusNote(null);
+    if (match.isGlobalWindow) {
+      setUseGlobalEmptyWindow(true);
+      setVsCodeStorageDir(match.storageDir);
+      setTargetWorkspacePath('');
+    } else {
+      setUseGlobalEmptyWindow(false);
+      setVsCodeStorageDir(match.storageDir);
+      const preferredFolder =
+        match.isMultiRoot && match.workspaceFolderPaths.length > 0
+          ? match.workspaceFolderPaths[0]
+          : match.workspacePath;
+      setTargetWorkspacePath(preferredFolder);
+    }
+  };
+
+  const selectAntigravityFolder = (folderPath: string) => {
+    setResult(null);
+    setVsCodeStatusNote(null);
+    setUseGlobalEmptyWindow(false);
+    setTargetWorkspacePath(folderPath);
+    const matched = vsCodeMatches.find(
+      (m) =>
+        !m.isGlobalWindow &&
+        (normCmp(m.workspacePath) === normCmp(folderPath) ||
+          m.workspaceFolderPaths.some((fp) => normCmp(fp) === normCmp(folderPath))),
+    );
+    setVsCodeStorageDir(matched ? matched.storageDir : '');
+  };
+
+  // Value for the unified destination <select>
+  const destinationSelectValue = useMemo(() => {
+    if (useGlobalEmptyWindow) {
+      return linkedVsCodeMatch ? `vscode:${linkedVsCodeMatch.id}` : 'global:auto';
+    }
+    if (linkedVsCodeMatch && !linkedVsCodeMatch.isGlobalWindow) {
+      return `vscode:${linkedVsCodeMatch.id}`;
+    }
+    if (effectiveWorkspacePath) {
+      const agyProj = realProjects.find(
+        (p) => normCmp(p.workspacePaths[0]) === normCmp(effectiveWorkspacePath),
+      );
+      if (agyProj) return `agy:${agyProj.id}`;
+    }
+    return 'custom';
+  }, [useGlobalEmptyWindow, linkedVsCodeMatch, effectiveWorkspacePath, realProjects]);
+
+  const handleOpenInVsCode = async () => {
+    if (!onOpenFolderInVsCode || !effectiveWorkspacePath) return;
+    setOpeningVsCode(true);
+    setErrorMsg(null);
+    setVsCodeStatusNote(null);
+    try {
+      const openRes = await onOpenFolderInVsCode(
+        effectiveWorkspacePath,
+        vsCodeUserDataDir.trim() || undefined,
+      );
+      setDetection(openRes.detection);
+      setVsCodeStatusNote(openRes.message);
+      const newlyMatched = openRes.detection.matches.find(
+        (m) => m.matchKind === 'exact_match' || m.matchKind === 'multi_root_match',
+      );
+      if (newlyMatched) {
+        setVsCodeStorageDir(newlyMatched.storageDir);
+      }
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    } finally {
+      setOpeningVsCode(false);
+    }
+  };
 
   const subtitle = useMemo(() => {
     if (sourceKind === 'project') {
@@ -179,6 +337,11 @@ export const CopilotMigrationModal: React.FC<CopilotMigrationModalProps> = ({
     const effectiveDelivery: CopilotDeliveryMode =
       targetPlatform === 'm365_copilot' ? 'portable_export' : deliveryMode;
 
+    const resolvedStorageDir =
+      effectiveDelivery === 'direct_vscode_storage'
+        ? vsCodeStorageDir.trim() || linkedVsCodeMatch?.storageDir || undefined
+        : undefined;
+
     return {
       sourceKind,
       targetPlatform,
@@ -196,11 +359,13 @@ export const CopilotMigrationModal: React.FC<CopilotMigrationModalProps> = ({
           ? sourceFilePath.trim()
           : undefined,
       outputDir: outputDir.trim() || undefined,
-      targetWorkspacePath: effectiveWorkspacePath || undefined,
-      vsCodeStorageDir:
-        effectiveDelivery === 'direct_vscode_storage' && vsCodeStorageDir.trim()
-          ? vsCodeStorageDir.trim()
-          : undefined,
+      targetWorkspacePath: useGlobalEmptyWindow ? undefined : effectiveWorkspacePath || undefined,
+      vsCodeStorageDir: resolvedStorageDir,
+      vsCodeUserDataDir: vsCodeUserDataDir.trim() || undefined,
+      useGlobalEmptyWindow:
+        effectiveDelivery === 'direct_vscode_storage' && useGlobalEmptyWindow,
+      vsCodeSessionFormat:
+        effectiveDelivery === 'direct_vscode_storage' ? vsCodeSessionFormat : undefined,
       toolCallDetail,
       includeBrainArtifacts,
       includeMedia,
@@ -216,12 +381,21 @@ export const CopilotMigrationModal: React.FC<CopilotMigrationModalProps> = ({
   };
 
   const canRun = useMemo(() => {
-    if (running || busy) return false;
+    if (running || busy || openingVsCode) return false;
     if (sourceKind === 'project') return Boolean(selectedProjectId);
     if (sourceKind === 'conversation') return Boolean(selectedConversationId);
     if (sourceKind === 'conversations_bulk') return bulkIds.length > 0;
     return Boolean(sourceFilePath.trim());
-  }, [running, busy, sourceKind, selectedProjectId, selectedConversationId, bulkIds.length, sourceFilePath]);
+  }, [
+    running,
+    busy,
+    openingVsCode,
+    sourceKind,
+    selectedProjectId,
+    selectedConversationId,
+    bulkIds.length,
+    sourceFilePath,
+  ]);
 
   const execute = async (dryRun: boolean) => {
     setErrorMsg(null);
@@ -253,7 +427,7 @@ export const CopilotMigrationModal: React.FC<CopilotMigrationModalProps> = ({
     <div className="modal-backdrop" onClick={() => !running && onClose()}>
       <div
         className="modal-box"
-        style={{ maxWidth: 820, maxHeight: '90vh', overflowY: 'auto' }}
+        style={{ maxWidth: 840, maxHeight: '90vh', overflowY: 'auto' }}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="card-header">
@@ -336,6 +510,8 @@ export const CopilotMigrationModal: React.FC<CopilotMigrationModalProps> = ({
               onChange={(e) => {
                 setSelectedProjectId(e.target.value);
                 setTargetWorkspacePath('');
+                setVsCodeStorageDir('');
+                setUseGlobalEmptyWindow(false);
                 setResult(null);
               }}
             >
@@ -355,6 +531,8 @@ export const CopilotMigrationModal: React.FC<CopilotMigrationModalProps> = ({
               onChange={(e) => {
                 setSelectedConversationId(e.target.value);
                 setTargetWorkspacePath('');
+                setVsCodeStorageDir('');
+                setUseGlobalEmptyWindow(false);
                 setResult(null);
               }}
             >
@@ -436,7 +614,7 @@ export const CopilotMigrationModal: React.FC<CopilotMigrationModalProps> = ({
                 {targetPlatform === 'vscode_copilot' && <span className="badge success">ACTIVE</span>}
               </div>
               <div className="stat-label" style={{ marginTop: 4 }}>
-                Chat v3 <code>.json</code> + <code>.github/</code> instructions, skills &amp; prompts + optional <code>workspaceStorage</code> injection
+                Chat v3 <code>.json/.jsonl</code> + <code>.github/</code> instructions, skills &amp; prompts + <code>workspaceStorage</code> injection
               </div>
             </button>
 
@@ -460,7 +638,7 @@ export const CopilotMigrationModal: React.FC<CopilotMigrationModalProps> = ({
                 {targetPlatform === 'm365_copilot' && <span className="badge success">ACTIVE</span>}
               </div>
               <div className="stat-label" style={{ marginTop: 4 }}>
-                Knowledge pack + <code>&lt;=8,000</code>-char System Instructions + chunked Markdown for Notebooks, Copilot Studio &amp; OneDrive/SharePoint
+                Knowledge pack + <code>&lt;=8,000</code>-char System Instructions + chunked Markdown for Notebooks &amp; OneDrive/SharePoint
               </div>
             </button>
           </div>
@@ -468,7 +646,7 @@ export const CopilotMigrationModal: React.FC<CopilotMigrationModalProps> = ({
 
         {/* Delivery Mode */}
         {targetPlatform === 'vscode_copilot' ? (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             <span className="stat-label">Delivery Mode</span>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, fontSize: 12 }}>
               <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, cursor: 'pointer' }}>
@@ -478,6 +656,7 @@ export const CopilotMigrationModal: React.FC<CopilotMigrationModalProps> = ({
                   checked={deliveryMode === 'portable_export'}
                   onChange={() => {
                     setDeliveryMode('portable_export');
+                    setUseGlobalEmptyWindow(false);
                     setResult(null);
                   }}
                 />
@@ -490,10 +669,13 @@ export const CopilotMigrationModal: React.FC<CopilotMigrationModalProps> = ({
                   checked={deliveryMode === 'direct_workspace'}
                   onChange={() => {
                     setDeliveryMode('direct_workspace');
+                    setUseGlobalEmptyWindow(false);
                     setResult(null);
                   }}
                 />
-                Direct Workspace (<code>.github/</code> merge + <code>.bak</code>)
+                <span>
+                  Direct Workspace (<code>.github/</code> merge + <code>.bak</code>)
+                </span>
               </label>
               <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, cursor: 'pointer' }}>
                 <input
@@ -505,72 +687,367 @@ export const CopilotMigrationModal: React.FC<CopilotMigrationModalProps> = ({
                     setResult(null);
                   }}
                 />
-                Direct + VS Code <code>workspaceStorage</code> Injection
+                <span>
+                  Direct + VS Code <code>workspaceStorage</code> Injection
+                </span>
               </label>
             </div>
 
+            {/* Unified Destination VS Code Workspace & Storage Card */}
             {(deliveryMode === 'direct_workspace' || deliveryMode === 'direct_vscode_storage') && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                <label className="stat-label">Target Workspace Folder (writes .github/ &amp; .copilot-handoff/)</label>
-                <input
-                  className="input mono"
-                  placeholder={inferredWorkspacePath || 'Enter target project folder path...'}
-                  value={targetWorkspacePath}
-                  onChange={(e) => {
-                    setTargetWorkspacePath(e.target.value);
-                    setResult(null);
+              <div
+                className="card"
+                style={{
+                  padding: 10,
+                  gap: 8,
+                  borderColor: 'var(--ring)',
+                }}
+              >
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    flexWrap: 'wrap',
+                    gap: 6,
                   }}
-                />
-                <div className="banner info" style={{ fontSize: 12 }}>
-                  Existing <code>.github/copilot-instructions.md</code> is preserved using idempotent markers with an automatic <code>.bak-*</code> backup.
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <strong style={{ fontSize: 12 }}>Destination VS Code Workspace &amp; Storage</strong>
+                    <span className="badge info">
+                      {detectingVsCode
+                        ? 'Scanning VS Code...'
+                        : `${vsCodeMatches.length} VS Code target(s) detected`}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn sm"
+                    disabled={detectingVsCode || openingVsCode}
+                    onClick={() => void runDetection(effectiveWorkspacePath, vsCodeUserDataDir)}
+                  >
+                    <RefreshCw size={11} /> Rescan
+                  </button>
                 </div>
-              </div>
-            )}
 
-            {deliveryMode === 'direct_vscode_storage' && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                {vsCodeRunning && (
-                  <div className="banner warning" style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <AlertTriangle size={14} />
+                {/* Grouped Destination Picker */}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <label className="stat-label">
+                    Pick Destination (auto-links Target Project Folder + VS Code Storage):
+                  </label>
+                  <select
+                    className="select mono"
+                    value={destinationSelectValue}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (val === 'custom') {
+                        setUseGlobalEmptyWindow(false);
+                        setVsCodeStorageDir('');
+                        setResult(null);
+                      } else if (val === 'global:auto') {
+                        setUseGlobalEmptyWindow(true);
+                        setVsCodeStorageDir(globalWindowMatches[0]?.storageDir || '');
+                        setTargetWorkspacePath('');
+                        setResult(null);
+                      } else if (val.startsWith('vscode:')) {
+                        const id = val.slice('vscode:'.length);
+                        const match = vsCodeMatches.find((m) => m.id === id);
+                        if (match) selectVsCodeMatch(match);
+                      } else if (val.startsWith('agy:')) {
+                        const pid = val.slice('agy:'.length);
+                        const proj = realProjects.find((p) => p.id === pid);
+                        if (proj?.workspacePaths[0]) {
+                          selectAntigravityFolder(proj.workspacePaths[0]);
+                        }
+                      }
+                    }}
+                  >
+                    {exactMatches.length > 0 && (
+                      <optgroup label="Matched VS Code Workspace">
+                        {exactMatches.map((m) => (
+                          <option key={m.id} value={`vscode:${m.id}`}>
+                            [{m.edition.toUpperCase()}] {m.workspacePath} ({m.existingSessionCount} chats) — Exact Match
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+
+                    {otherVsCodeWorkspaces.length > 0 && (
+                      <optgroup label="Detected VS Code Workspaces">
+                        {otherVsCodeWorkspaces.map((m) => (
+                          <option key={m.id} value={`vscode:${m.id}`}>
+                            [{m.edition.toUpperCase()}] {m.workspacePath}
+                            {m.isMultiRoot ? ' (.code-workspace)' : ''} ({m.existingSessionCount} chats)
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+
+                    {deliveryMode === 'direct_vscode_storage' && globalWindowMatches.length > 0 && (
+                      <optgroup label="VS Code Global / Empty Window">
+                        {globalWindowMatches.map((m) => (
+                          <option key={m.id} value={`vscode:${m.id}`}>
+                            [{m.edition.toUpperCase()}] VS Code Global / Empty Window ({m.existingSessionCount} chats)
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+
+                    {realProjects.length > 0 && (
+                      <optgroup label="Antigravity Project Folders">
+                        {realProjects.map((p) => {
+                          const ws = p.workspacePaths[0];
+                          const hasVs = vsCodeMatches.some(
+                            (m) =>
+                              !m.isGlobalWindow &&
+                              (normCmp(m.workspacePath) === normCmp(ws) ||
+                                m.workspaceFolderPaths.some((fp) => normCmp(fp) === normCmp(ws))),
+                          );
+                          return (
+                            <option key={p.id} value={`agy:${p.id}`}>
+                              [Antigravity] {ws} — {hasVs ? 'Matched in VS Code' : 'Not opened in VS Code yet'}
+                            </option>
+                          );
+                        })}
+                      </optgroup>
+                    )}
+
+                    <option value="custom">Custom Destination Folder...</option>
+                  </select>
+                </div>
+
+                {/* Quick-pick chips for detected VS Code targets */}
+                {(vsCodeMatches.length > 0 || deliveryMode === 'direct_vscode_storage') && (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, fontSize: 11 }}>
+                    <span className="stat-label">Detected in VS Code:</span>
+                    {vsCodeMatches
+                      .filter((m) => !m.isGlobalWindow)
+                      .slice(0, 6)
+                      .map((m) => {
+                        const isSelected =
+                          !useGlobalEmptyWindow &&
+                          linkedVsCodeMatch &&
+                          normCmp(linkedVsCodeMatch.storageDir) === normCmp(m.storageDir);
+                        return (
+                          <button
+                            key={m.id}
+                            type="button"
+                            className={`btn sm ${isSelected ? 'primary' : ''}`}
+                            title={`${m.workspacePath}\nStorage: ${m.storageDir}`}
+                            onClick={() => selectVsCodeMatch(m)}
+                          >
+                            VS Code {m.edition === 'insiders' ? 'Insiders' : m.edition === 'custom' ? 'Custom' : 'Stable'}:{' '}
+                            {m.workspacePath} ({m.existingSessionCount} chats)
+                          </button>
+                        );
+                      })}
+                    {deliveryMode === 'direct_vscode_storage' &&
+                      globalWindowMatches.map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          className={`btn sm ${useGlobalEmptyWindow && linkedVsCodeMatch?.id === m.id ? 'primary' : ''}`}
+                          title={`Inject directly into ${m.chatSessionsDir}`}
+                          onClick={() => selectVsCodeMatch(m)}
+                        >
+                          VS Code Global / Empty Window ({m.existingSessionCount} chats)
+                        </button>
+                      ))}
+                    <button
+                      type="button"
+                      className={`btn sm ${destinationSelectValue === 'custom' ? 'primary' : ''}`}
+                      onClick={() => {
+                        setUseGlobalEmptyWindow(false);
+                        setVsCodeStorageDir('');
+                        setResult(null);
+                      }}
+                    >
+                      Custom Folder...
+                    </button>
+                  </div>
+                )}
+
+                {/* Paired Readout Box */}
+                <div
+                  className="list-stack"
+                  style={{
+                    background: 'var(--bg-1)',
+                    border: '1px solid var(--border-2)',
+                    borderRadius: 6,
+                    padding: 8,
+                    gap: 8,
+                  }}
+                >
+                  {/* Row 1: Target Project Folder */}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <span className="stat-label" style={{ minWidth: 235 }}>
+                      1. Target Project Folder (<code>.github/</code> &amp; <code>.copilot-handoff/</code>):
+                    </span>
+                    {useGlobalEmptyWindow ? (
+                      <span className="badge info">
+                        Global Window Only (no workspace .github/ modified — portable handoff exported)
+                      </span>
+                    ) : (
+                      <input
+                        className="input mono"
+                        style={{ flex: 1, minWidth: 240 }}
+                        placeholder={inferredWorkspacePath || 'Enter destination project folder path...'}
+                        value={targetWorkspacePath}
+                        onChange={(e) => {
+                          setTargetWorkspacePath(e.target.value);
+                          setVsCodeStorageDir('');
+                          setUseGlobalEmptyWindow(false);
+                          setResult(null);
+                        }}
+                      />
+                    )}
+                  </div>
+
+                  {/* Row 2: Linked VS Code Storage */}
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: 1, minWidth: 0, flexWrap: 'wrap' }}>
+                      <span className="stat-label" style={{ minWidth: 235 }}>
+                        2. Linked VS Code Storage:
+                      </span>
+                      {linkedVsCodeMatch ? (
+                        <>
+                          <span className={`badge ${linkedVsCodeMatch.isGlobalWindow ? 'info' : 'success'}`}>
+                            {linkedVsCodeMatch.isGlobalWindow
+                              ? 'Global Empty Window'
+                              : 'Matched in VS Code'}
+                          </span>
+                          <span className="stat-label mono truncate" title={linkedVsCodeMatch.storageDir}>
+                            {linkedVsCodeMatch.storageDir} ({linkedVsCodeMatch.sessionFileFormat})
+                          </span>
+                        </>
+                      ) : vsCodeStorageDir.trim() ? (
+                        <>
+                          <span className="badge info">Custom Storage Override</span>
+                          <span className="stat-label mono truncate" title={vsCodeStorageDir}>
+                            {vsCodeStorageDir}
+                          </span>
+                        </>
+                      ) : (
+                        <span className="badge warning">Not opened in VS Code yet</span>
+                      )}
+                    </div>
+
+                    {!linkedVsCodeMatch && !useGlobalEmptyWindow && effectiveWorkspacePath && onOpenFolderInVsCode && (
+                      <button
+                        type="button"
+                        className="btn sm primary"
+                        disabled={openingVsCode || running}
+                        title="Launches VS Code on this folder so VS Code generates its workspaceStorage hash, then rescans"
+                        onClick={() => void handleOpenInVsCode()}
+                      >
+                        <ExternalLink size={11} /> {openingVsCode ? 'Opening VS Code...' : 'Open in VS Code & Rescan'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {vsCodeStatusNote && (
+                  <div className="banner info" style={{ fontSize: 12 }}>
+                    <span>{vsCodeStatusNote}</span>
+                  </div>
+                )}
+
+                {deliveryMode === 'direct_vscode_storage' && detection?.vsCodeRunning && (
+                  <div className="banner warning" style={{ fontSize: 12, justifyContent: 'flex-start' }}>
+                    <AlertTriangle size={14} style={{ flexShrink: 0 }} />
                     <span>
-                      <strong>VS Code appears to be running.</strong> Close Visual Studio Code before applying direct injection so <code>state.vscdb</code> is not overwritten on exit (portable <code>.copilot-chat.json</code> files are always generated too).
+                      <strong>VS Code appears to be running.</strong> Close Visual Studio Code before clicking{' '}
+                      <strong>Export / Migrate Now</strong> so <code>state.vscdb</code> is not overwritten on exit (portable{' '}
+                      <code>.copilot-chat.json</code> files are always generated too).
                     </span>
                   </div>
                 )}
-                <label className="stat-label">
-                  VS Code <code>workspaceStorage</code> Folder {detectingVsCode ? '(scanning...)' : `(${vsCodeMatches.length} detected)`}
-                </label>
-                {vsCodeMatches.length > 0 && (
-                  <select
-                    className="select mono"
-                    value={vsCodeMatches.some((m) => m.storageDir === vsCodeStorageDir) ? vsCodeStorageDir : ''}
-                    onChange={(e) => {
-                      setVsCodeStorageDir(e.target.value);
-                      setResult(null);
-                    }}
-                  >
-                    {vsCodeMatches.map((m) => (
-                      <option key={m.storageDir} value={m.storageDir}>
-                        [{m.edition.toUpperCase()}] {m.workspacePath} ({m.existingSessionCount} chats) — {m.storageDir}
-                      </option>
-                    ))}
-                  </select>
+
+                {!useGlobalEmptyWindow && (
+                  <div className="banner info" style={{ fontSize: 12, justifyContent: 'flex-start' }}>
+                    <span>
+                      Existing <code>.github/copilot-instructions.md</code> is preserved using idempotent markers with an automatic{' '}
+                      <code>.bak-*</code> backup.
+                    </span>
+                  </div>
                 )}
-                <input
-                  className="input mono"
-                  placeholder="Optional override: %APPDATA%\Code\User\workspaceStorage\<hash>"
-                  value={vsCodeStorageDir}
-                  onChange={(e) => {
-                    setVsCodeStorageDir(e.target.value);
-                    setResult(null);
-                  }}
-                />
+
+                {/* Collapsible Advanced VS Code Settings */}
+                <div>
+                  <button
+                    type="button"
+                    className="btn sm"
+                    style={{ background: 'transparent', border: 'none', padding: '2px 0' }}
+                    onClick={() => setShowAdvancedVsCode((v) => !v)}
+                  >
+                    {showAdvancedVsCode ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                    <span className="stat-label">
+                      Advanced VS Code Paths &amp; Session Format (
+                      {vsCodeSessionFormat === 'auto'
+                        ? `Auto: .${linkedVsCodeMatch?.sessionFileFormat || 'jsonl'} modern`
+                        : `.${vsCodeSessionFormat}`}
+                      )
+                    </span>
+                  </button>
+                  {showAdvancedVsCode && (
+                    <div className="list-stack" style={{ marginTop: 6, gap: 6 }}>
+                      <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                        <input
+                          className="input mono"
+                          style={{ flex: 1 }}
+                          placeholder="Custom VS Code User Data / Portable folder (optional)"
+                          value={vsCodeUserDataDir}
+                          onChange={(e) => {
+                            setVsCodeUserDataDir(e.target.value);
+                            setResult(null);
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="btn sm"
+                          disabled={detectingVsCode}
+                          onClick={() => void runDetection(effectiveWorkspacePath, vsCodeUserDataDir)}
+                        >
+                          Scan Root
+                        </button>
+                      </div>
+                      <input
+                        className="input mono"
+                        placeholder="Manual workspaceStorage/<hash> override (optional)"
+                        value={vsCodeStorageDir}
+                        onChange={(e) => {
+                          setVsCodeStorageDir(e.target.value);
+                          setResult(null);
+                        }}
+                      />
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+                        <span className="stat-label">Direct Injection Session Format:</span>
+                        <select
+                          className="select"
+                          value={vsCodeSessionFormat}
+                          onChange={(e) => {
+                            setVsCodeSessionFormat(e.target.value as 'auto' | 'jsonl' | 'json');
+                            setResult(null);
+                          }}
+                        >
+                          <option value="auto">Auto (Modern .jsonl, matches existing)</option>
+                          <option value="jsonl">Modern VS Code (.jsonl — kind: 0)</option>
+                          <option value="json">Legacy VS Code (.json)</option>
+                        </select>
+                      </label>
+                    </div>
+                  )}
+                </div>
               </div>
             )}
           </div>
         ) : (
-          <div className="banner info" style={{ fontSize: 12 }}>
-            Generates <code>00_COPILOT_STUDIO_INSTRUCTIONS.md</code> (&le;8,000 chars), <code>01_HANDOFF_BRIEF.md</code>, and semantic Markdown under <code>knowledge/</code>. Tip: set Output Path to a local synced <strong>OneDrive / SharePoint</strong> folder for instant M365 Copilot access.
+          <div className="banner info" style={{ fontSize: 12, justifyContent: 'flex-start' }}>
+            <span>
+              Generates <code>00_COPILOT_STUDIO_INSTRUCTIONS.md</code> (&le;8,000 chars),{' '}
+              <code>01_HANDOFF_BRIEF.md</code>, and semantic Markdown under <code>knowledge/</code>. Tip: set Output Path to a local synced{' '}
+              <strong>OneDrive / SharePoint</strong> folder for instant M365 Copilot access.
+            </span>
           </div>
         )}
 
@@ -714,8 +1191,8 @@ export const CopilotMigrationModal: React.FC<CopilotMigrationModalProps> = ({
         )}
 
         {errorMsg && (
-          <div className="banner danger" style={{ fontSize: 12 }}>
-            {errorMsg}
+          <div className="banner danger" style={{ fontSize: 12, justifyContent: 'flex-start' }}>
+            <span>{errorMsg}</span>
           </div>
         )}
 
@@ -746,7 +1223,7 @@ export const CopilotMigrationModal: React.FC<CopilotMigrationModalProps> = ({
             </div>
 
             {result.warnings.length > 0 && (
-              <div className="banner warning" style={{ fontSize: 11 }}>
+              <div className="banner warning" style={{ fontSize: 11, flexDirection: 'column', alignItems: 'flex-start' }}>
                 {result.warnings.map((w, i) => (
                   <div key={i}>&bull; {w}</div>
                 ))}
@@ -774,7 +1251,7 @@ export const CopilotMigrationModal: React.FC<CopilotMigrationModalProps> = ({
             </div>
 
             {!result.dryRun && result.nextSteps.length > 0 && (
-              <div className="banner success" style={{ fontSize: 11 }}>
+              <div className="banner success" style={{ fontSize: 11, flexDirection: 'column', alignItems: 'flex-start' }}>
                 <strong>Next Steps:</strong>
                 {result.nextSteps.map((step, i) => (
                   <div key={i}>
