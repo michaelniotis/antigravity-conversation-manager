@@ -37,7 +37,7 @@ import { ScheduledTasksService } from './services/scheduledTasks.js';
 import { TokenMetricsService } from './services/tokenMetrics.js';
 import { ProjectArtifactsService } from './services/projectArtifacts.js';
 import { LinkRewriterService } from './services/linkRewriter.js';
-import { CopilotMigratorService } from './services/copilotMigrator.js';
+import { LlmExporterService } from './services/llmExporter.js';
 
 export const APP_URI = 'ui://conversation-manager/app.html';
 
@@ -113,7 +113,7 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
   const tokenMetricsService = new TokenMetricsService(paths, state);
   const projectArtifactsService = new ProjectArtifactsService(paths, state);
   const linkRewriterService = new LinkRewriterService(paths);
-  const copilotMigratorService = new CopilotMigratorService(paths, state, projectsService);
+  const llmExporterService = new LlmExporterService(projectsService);
 
   const server = new McpServer({
     name: 'conversation-manager',
@@ -1945,44 +1945,30 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
 
   registerAppTool(
     server,
-    'export_to_copilot',
+    'export_for_llm',
     {
-      title: 'Export or Migrate to Copilot',
+      title: 'Export for LLM',
       description:
-        'Exports or directly migrates an Antigravity conversation, bulk selection, whole project, backup archive (.zip/.tar.gz), or exported Markdown (.md) to VS Code GitHub Copilot (v3 chat sessions, .github/ instructions/skills/prompts, optional workspaceStorage injection) or Microsoft 365 Copilot / Copilot Studio (structured knowledge package + <=8000-char system instructions).',
+        'Export an Antigravity project, conversation, bulk selection, or backup archive (.zip/.tar.gz) into a clean, vendor-neutral Single Markdown (.md), Flat Folder of .md files, or Structured JSON (.json) — optionally packaged as a .zip — with mandatory dry-run preview support.',
       inputSchema: {
         sourceKind: z.enum([
-          'conversation',
           'project',
+          'conversation',
           'conversations_bulk',
           'backup_archive',
-          'markdown_export',
         ]),
-        targetPlatform: z.enum(['vscode_copilot', 'm365_copilot']),
-        deliveryMode: z.enum([
-          'portable_export',
-          'direct_workspace',
-          'direct_vscode_storage',
-        ]),
+        format: z.enum(['single_markdown', 'flat_markdown', 'json']).default('single_markdown'),
         outputPackage: z.enum(['folder', 'zip']).optional(),
         targetId: z.string().optional(),
         conversationIds: z.array(z.string()).optional(),
         sourceFilePath: z.string().optional(),
-        outputDir: z.string().optional(),
-        targetWorkspacePath: z.string().optional(),
-        vsCodeStorageDir: z.string().optional(),
-        vsCodeUserDataDir: z.string().optional(),
-        useGlobalEmptyWindow: z.boolean().optional(),
-        vsCodeSessionFormat: z.enum(['auto', 'jsonl', 'json']).optional(),
-        toolCallDetail: z.enum(['concise', 'full', 'omit']).optional(),
+        outputDir: z.string().min(1),
+        includeHandoffHeader: z.boolean().optional(),
         includeBrainArtifacts: z.boolean().optional(),
-        includeMedia: z.boolean().optional(),
-        convertCustomizations: z.boolean().optional(),
+        includeProjectRules: z.boolean().optional(),
+        includeToolSummaries: z.boolean().optional(),
         includeArchived: z.boolean().optional(),
-        includeGarbageStubs: z.boolean().optional(),
         includeSubagents: z.boolean().optional(),
-        includeWorkspaceCopy: z.boolean().optional(),
-        requesterUsername: z.string().optional(),
         dryRun: z.boolean().optional(),
       },
       _meta: {
@@ -1990,17 +1976,19 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
       },
     },
     async (args) => {
-      const result = await copilotMigratorService.exportOrMigrate(args);
-      const modeLabel = result.dryRun ? 'Dry-run preview' : 'Copilot migration complete';
-      const targetLabel =
-        result.targetPlatform === 'vscode_copilot'
-          ? 'VS Code GitHub Copilot'
-          : 'Microsoft 365 Copilot / Copilot Studio';
+      const result = await llmExporterService.exportForLlm(args);
+      const modeLabel = result.dryRun ? 'Dry-run preview ready' : 'LLM export complete';
+      const formatLabel =
+        result.format === 'single_markdown'
+          ? 'Single Markdown (.md)'
+          : result.format === 'flat_markdown'
+            ? 'Flat Folder (.md)'
+            : 'Structured JSON (.json)';
       return {
         content: [
           {
             type: 'text',
-            text: `${modeLabel} (${targetLabel}): ${result.conversationsConverted} conversation(s), ${result.turnsConverted} turn(s), ${result.artifactsCopied} artifact(s), ${result.customizationsConverted.rules} rule(s), ${result.customizationsConverted.skills} skill(s), ${result.customizationsConverted.workflows} workflow(s) -> ${result.outputPath}${result.vsCodeInjectedSessions > 0 ? ` (${result.vsCodeInjectedSessions} session(s) injected into VS Code workspaceStorage)` : ''}${result.warnings.length ? ` | Warnings: ${result.warnings.length}` : ''}`,
+            text: `${modeLabel} (${formatLabel}${result.outputPackage === 'zip' ? ' + .zip' : ''}): ${result.conversationsExported} chat(s), ${result.turnsExported} turn(s), ${result.artifactsExported} artifact(s), ~${result.estimatedTokens.toLocaleString()} est. tokens -> ${result.outputPath}${result.warnings.length ? ` | Warnings: ${result.warnings.length}` : ''}`,
           },
         ],
         structuredContent: {
@@ -2012,75 +2000,24 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
 
   registerAppTool(
     server,
-    'app_detect_vscode_workspaces',
+    'app_open_export_path',
     {
-      title: 'Detect VS Code Workspaces & Storage Folders (App Only)',
+      title: 'Open or Reveal Export Path (App Only)',
       description:
-        'Scans VS Code Stable, Insiders, custom User Data directories, multi-root .code-workspace files, and Global Empty Window storage, returning all detected VS Code targets ranked by match against workspacePath.',
+        'Opens an exported file in the default OS application or reveals the exported file/folder in the system file explorer.',
       inputSchema: {
-        workspacePath: z.string().optional(),
-        customUserDataDir: z.string().optional(),
+        path: z.string().min(1),
+        action: z.enum(['open', 'reveal']).optional(),
       },
       _meta: {
         ui: { visibility: ['app'] },
       },
     },
     async (args) => {
-      const detected = await copilotMigratorService.detectVsCodeWorkspaces(args.workspacePath, {
-        customUserDataDir: args.customUserDataDir,
-      });
+      const res = llmExporterService.openExportPath(args.path, args.action ?? 'reveal');
       return {
-        content: [
-          {
-            type: 'text',
-            text: `Detected ${detected.matches.length} VS Code target(s) (${detected.exactMatchCount} exact match, ${detected.totalWorkspaceCount} workspace(s), VS Code running: ${detected.vsCodeRunning ? 'yes' : 'no'}).`,
-          },
-        ],
-        structuredContent: {
-          matches: detected.matches,
-          exactMatchCount: detected.exactMatchCount,
-          totalWorkspaceCount: detected.totalWorkspaceCount,
-          vsCodeRunning: detected.vsCodeRunning,
-          vsCodeCliPath: detected.vsCodeCliPath,
-          scannedRoots: detected.scannedRoots,
-        },
-      };
-    },
-  );
-
-  registerAppTool(
-    server,
-    'app_open_folder_in_vscode',
-    {
-      title: 'Open Folder in VS Code & Rescan Storage (App Only)',
-      description:
-        'Launches Visual Studio Code on the specified project folder so VS Code initializes its workspaceStorage hash, then rescans VS Code workspaces.',
-      inputSchema: {
-        folderPath: z.string().min(1),
-        customUserDataDir: z.string().optional(),
-      },
-      _meta: {
-        ui: { visibility: ['app'] },
-      },
-    },
-    async (args) => {
-      const result = await copilotMigratorService.openFolderInVsCode(
-        args.folderPath,
-        args.customUserDataDir,
-      );
-      return {
-        content: [
-          {
-            type: 'text',
-            text: result.message,
-          },
-        ],
-        structuredContent: {
-          launched: result.launched,
-          cliPath: result.cliPath,
-          detection: result.detection,
-          message: result.message,
-        },
+        content: [{ type: 'text', text: res.message }],
+        structuredContent: { ...res },
       };
     },
   );
@@ -2099,6 +2036,6 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
     tokenMetricsService,
     projectArtifactsService,
     linkRewriterService,
-    copilotMigratorService,
+    llmExporterService,
   };
 }

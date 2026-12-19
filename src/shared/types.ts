@@ -1,4 +1,4 @@
-export const APP_VERSION = '1.3.1';
+export const APP_VERSION = '1.5.0';
 
 export type TabId =
   | 'dashboard'
@@ -598,127 +598,60 @@ export interface RepairLinksResult {
   warnings: string[];
 }
 
-export type CopilotTargetPlatform = 'vscode_copilot' | 'm365_copilot';
-
-export type CopilotSourceKind =
-  | 'conversation'
+export type LlmExportSourceKind =
   | 'project'
+  | 'conversation'
   | 'conversations_bulk'
-  | 'backup_archive'
-  | 'markdown_export';
+  | 'backup_archive';
 
-export type CopilotDeliveryMode =
-  | 'portable_export'
-  | 'direct_workspace'
-  | 'direct_vscode_storage';
+export type LlmExportFormat = 'single_markdown' | 'flat_markdown' | 'json';
 
-export type CopilotToolCallDetail = 'concise' | 'full' | 'omit';
-export type CopilotOutputPackage = 'folder' | 'zip';
+export type LlmExportPackage = 'folder' | 'zip';
 
-export type VsCodeMatchKind =
-  | 'exact_match'
-  | 'multi_root_match'
-  | 'other_workspace'
-  | 'global_empty_window';
-
-export interface VsCodeWorkspaceMatch {
-  id: string;
-  edition: 'stable' | 'insiders' | 'custom';
-  matchKind: VsCodeMatchKind;
-  storageDir: string;
-  chatSessionsDir: string;
-  stateDbPath: string;
-  workspaceUri: string;
-  workspacePath: string;
-  workspaceFolderPaths: string[];
-  isMultiRoot: boolean;
-  isGlobalWindow: boolean;
-  hasExistingSessions: boolean;
-  existingSessionCount: number;
-  sessionFileFormat: 'jsonl' | 'json';
-  lastModifiedMs: number;
-  vsCodeRunning: boolean;
-}
-
-export interface VsCodeDetectionResult {
-  matches: VsCodeWorkspaceMatch[];
-  exactMatchCount: number;
-  totalWorkspaceCount: number;
-  vsCodeRunning: boolean;
-  vsCodeCliPath: string | null;
-  scannedRoots: string[];
-}
-
-export interface VsCodeOpenFolderResult {
-  launched: boolean;
-  cliPath: string | null;
-  detection: VsCodeDetectionResult;
-  message: string;
-}
-
-export interface CopilotMigrationOptions {
-  sourceKind: CopilotSourceKind;
-  targetPlatform: CopilotTargetPlatform;
-  deliveryMode: CopilotDeliveryMode;
-  outputPackage?: CopilotOutputPackage;
+export interface LlmExportOptions {
+  sourceKind: LlmExportSourceKind;
+  format: LlmExportFormat;
+  outputPackage?: LlmExportPackage;
   targetId?: string;
   conversationIds?: string[];
   sourceFilePath?: string;
-  outputDir?: string;
-  targetWorkspacePath?: string;
-  vsCodeStorageDir?: string;
-  vsCodeUserDataDir?: string;
-  useGlobalEmptyWindow?: boolean;
-  vsCodeSessionFormat?: 'auto' | 'jsonl' | 'json';
-  toolCallDetail?: CopilotToolCallDetail;
+  outputDir: string;
+  includeHandoffHeader?: boolean;
   includeBrainArtifacts?: boolean;
-  includeMedia?: boolean;
-  convertCustomizations?: boolean;
+  includeProjectRules?: boolean;
+  includeToolSummaries?: boolean;
   includeArchived?: boolean;
-  includeGarbageStubs?: boolean;
   includeSubagents?: boolean;
-  includeWorkspaceCopy?: boolean;
-  requesterUsername?: string;
   dryRun?: boolean;
 }
 
-export interface CopilotMigrationFileAction {
+export interface LlmExportPlannedFile {
   relativePath: string;
   absolutePath: string;
-  action: 'create' | 'merge' | 'overwrite_with_backup' | 'inject_sqlite';
-  category:
-    | 'chat_session'
-    | 'instructions'
-    | 'skill'
-    | 'prompt'
-    | 'artifact'
-    | 'knowledge'
-    | 'workspace'
-    | 'manifest';
+  action: 'create' | 'overwrite_with_backup';
+  category: 'export' | 'transcript' | 'artifact' | 'rules' | 'handoff';
   bytesEstimate: number;
   backupPath?: string;
 }
 
-export interface CopilotMigrationResult {
+export interface LlmExportResult {
   dryRun: boolean;
-  sourceKind: CopilotSourceKind;
-  targetPlatform: CopilotTargetPlatform;
-  deliveryMode: CopilotDeliveryMode;
-  outputPackage: CopilotOutputPackage;
+  sourceKind: LlmExportSourceKind;
+  format: LlmExportFormat;
+  outputPackage: LlmExportPackage;
+  outputDir: string;
   outputPath: string;
+  primaryFilePath: string | null;
   archivePath: string | null;
-  handoffFilePath: string | null;
-  conversationsConverted: number;
-  turnsConverted: number;
-  artifactsCopied: number;
-  customizationsConverted: {
-    rules: number;
-    skills: number;
-    workflows: number;
-  };
-  vsCodeInjectedSessions: number;
-  vsCodeStateDbBackupPath: string | null;
-  plannedFiles: CopilotMigrationFileAction[];
+  copyableText: string | null;
+  conversationsExported: number;
+  turnsExported: number;
+  artifactsExported: number;
+  rulesIncluded: number;
+  skillsIncluded: number;
+  workflowsIncluded: number;
+  estimatedBytes: number;
+  estimatedTokens: number;
+  plannedFiles: LlmExportPlannedFile[];
   warnings: string[];
-  nextSteps: string[];
 }

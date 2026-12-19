@@ -344,6 +344,27 @@ export class ProjectsConversationsService {
     return count;
   }
 
+  private readLocalAnnotationFlags(conversationId: string): {
+    archived: boolean;
+    pinned: boolean;
+    starred: boolean;
+  } {
+    const annPath = path.join(this.paths.annotationsDir, `${conversationId}.pbtxt`);
+    if (!fs.existsSync(annPath)) {
+      return { archived: false, pinned: false, starred: false };
+    }
+    try {
+      const text = fs.readFileSync(annPath, 'utf8');
+      return {
+        archived: /^\s*archived\s*:\s*true\b/im.test(text),
+        pinned: /^\s*pinned\s*:\s*true\b/im.test(text),
+        starred: /^\s*starred\s*:\s*true\b/im.test(text),
+      };
+    } catch {
+      return { archived: false, pinned: false, starred: false };
+    }
+  }
+
   async listProjectsAndConversations(filters?: {
     projectId?: string;
     source?: 'antigravity' | 'antigravity-cli' | 'orphan';
@@ -409,6 +430,8 @@ export class ProjectsConversationsService {
       const isGarbageStub =
         isGhost && (isDeletedGhost || Boolean(row.parent_conversation_id?.trim()));
 
+      const localAnn = live?.annotations ? null : this.readLocalAnnotationFlags(id);
+
       const entry: ConversationEntry = {
         id,
         source: origin,
@@ -418,9 +441,9 @@ export class ProjectsConversationsService {
         title,
         preview: live?.state?.summary || row.preview || '',
         tags: live?.annotations?.tags ?? live?.metadata?.tags ?? [],
-        archived: Boolean(live?.annotations?.archived),
-        pinned: Boolean(live?.annotations?.pinned),
-        starred: Boolean(live?.annotations?.starred),
+        archived: live?.annotations?.archived ?? localAnn?.archived ?? false,
+        pinned: live?.annotations?.pinned ?? localAnn?.pinned ?? false,
+        starred: live?.annotations?.starred ?? localAnn?.starred ?? false,
         runState: live?.state?.runState || row.status || 'RUN_STATE_IDLE',
         stepCount: Number(row.step_count || 0),
         createdAt: live?.metadata?.createTime || null,

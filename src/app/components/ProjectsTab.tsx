@@ -30,8 +30,8 @@ import type {
   BackupFormat,
   BackupRecord,
   ConversationEntry,
-  CopilotMigrationOptions,
-  CopilotMigrationResult,
+  LlmExportOptions,
+  LlmExportResult,
   MigrateSourceMode,
   MoveConversationMode,
   PathRewriteRule,
@@ -40,14 +40,12 @@ import type {
   TranscriptPreviewResult,
   TranscriptSearchMatch,
   UnregisteredProjectFolder,
-  VsCodeDetectionResult,
-  VsCodeOpenFolderResult,
 } from '../../shared/types';
 import { formatBytes, formatTimeAgo } from '../utils';
 import {
-  CopilotMigrationModal,
-  type CopilotModalInitialState,
-} from './CopilotMigrationModal';
+  ExportForLlmModal,
+  type LlmExportModalInitialState,
+} from './ExportForLlmModal';
 
 interface ProjectsTabProps {
   projects: ProjectSummary[];
@@ -173,15 +171,8 @@ interface ProjectsTabProps {
   onSearchTranscripts?: (query: string, projectId?: string) => Promise<TranscriptSearchMatch[]>;
   onExportConversationMarkdown?: (conversationId: string) => Promise<void>;
   onOpenFile?: (filePath: string) => Promise<void>;
-  onExportToCopilot?: (options: CopilotMigrationOptions) => Promise<CopilotMigrationResult>;
-  onDetectVsCodeWorkspaces?: (
-    workspacePath?: string,
-    customUserDataDir?: string,
-  ) => Promise<VsCodeDetectionResult>;
-  onOpenFolderInVsCode?: (
-    folderPath: string,
-    customUserDataDir?: string,
-  ) => Promise<VsCodeOpenFolderResult>;
+  onExportForLlm?: (options: LlmExportOptions) => Promise<LlmExportResult>;
+  onOpenExportPath?: (targetPath: string, action: 'open' | 'reveal') => Promise<void>;
   garbageCount?: number;
   onOpenCleanGarbage?: () => void;
 }
@@ -252,9 +243,8 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
   onSearchTranscripts,
   onExportConversationMarkdown,
   onOpenFile,
-  onExportToCopilot,
-  onDetectVsCodeWorkspaces,
-  onOpenFolderInVsCode,
+  onExportForLlm,
+  onOpenExportPath,
   garbageCount,
   onOpenCleanGarbage,
 }) => {
@@ -282,7 +272,7 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
   const [transcriptConv, setTranscriptConv] = useState<ConversationEntry | null>(null);
   const [transcriptQuery, setTranscriptQuery] = useState<string>('');
   const [transcriptLoading, setTranscriptLoading] = useState<boolean>(false);
-  const [copilotModal, setCopilotModal] = useState<CopilotModalInitialState | null>(null);
+  const [llmExportModal, setLlmExportModal] = useState<LlmExportModalInitialState | null>(null);
 
   const [editModal, setEditModal] = useState<{
     conv: ConversationEntry;
@@ -626,23 +616,26 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
               >
                 <History size={12} /> Backups ({backups.length})
               </button>
-              {onExportToCopilot && (
+              {onExportForLlm && (
                 <button
                   className="btn sm"
                   disabled={busy}
-                  title="Export or convert a project, conversation, backup archive, or exported .md to Copilot"
+                  title="Export a project, conversation, or backup archive into universal Markdown or JSON for any 3rd-party LLM"
                   onClick={() =>
-                    setCopilotModal({
-                      sourceKind: backups.some((b) => b.fileStillExists)
-                        ? 'backup_archive'
-                        : 'project',
+                    setLlmExportModal({
+                      sourceKind:
+                        selectedProject && !selectedProject.isVirtual
+                          ? 'project'
+                          : realProjects[0] || projects[0]
+                            ? 'project'
+                            : 'backup_archive',
+                      targetId:
+                        selectedProject?.id || realProjects[0]?.id || projects[0]?.id,
                       sourceFilePath: backups.find((b) => b.fileStillExists)?.archivePath,
-                      targetId: realProjects[0]?.id || projects[0]?.id,
-                      workspacePath: realProjects[0]?.workspacePaths[0],
                     })
                   }
                 >
-                  <Send size={12} /> To Copilot
+                  <Send size={12} /> Export for LLM
                 </button>
               )}
               {deletableEmptyProjects.length > 0 && (
@@ -934,21 +927,20 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                     <Layers size={12} /> Sync .artifacts/
                   </button>
                 )}
-                {onExportToCopilot && (
+                {onExportForLlm && (
                   <button
                     className="btn sm"
                     disabled={busy}
-                    title="Export or migrate this project to VS Code GitHub Copilot or Microsoft 365 Copilot"
+                    title="Export this project into universal Markdown or JSON for any 3rd-party LLM"
                     onClick={() =>
-                      setCopilotModal({
+                      setLlmExportModal({
                         sourceKind: 'project',
                         targetId: selectedProject.id,
-                        workspacePath: selectedProject.workspacePaths[0],
                         label: selectedProject.name,
                       })
                     }
                   >
-                    <Send size={12} /> To Copilot
+                    <Send size={12} /> Export for LLM
                   </button>
                 )}
                 <button
@@ -1153,20 +1145,19 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                 >
                   <HardDriveDownload size={12} /> Bulk Backup ({selectedUniqueConvs.length})
                 </button>
-                {onExportToCopilot && (
+                {onExportForLlm && (
                   <button
                     className="btn sm primary"
                     disabled={busy}
-                    title="Export selected conversations to VS Code GitHub Copilot or Microsoft 365 Copilot"
+                    title="Export selected conversations into universal Markdown or JSON for any 3rd-party LLM"
                     onClick={() =>
-                      setCopilotModal({
+                      setLlmExportModal({
                         sourceKind: 'conversations_bulk',
                         conversationIds: selectedUniqueConvs.map((c) => c.id),
-                        workspacePath: selectedUniqueConvs.find((c) => c.workspacePath)?.workspacePath || undefined,
                       })
                     }
                   >
-                    <Send size={12} /> To Copilot ({selectedUniqueConvs.length})
+                    <Send size={12} /> Export for LLM ({selectedUniqueConvs.length})
                   </button>
                 )}
                 <button
@@ -1386,21 +1377,20 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                       <FileDown size={12} /> Export .md
                     </button>
                   )}
-                  {onExportToCopilot && (
+                  {onExportForLlm && (
                     <button
                       className="btn sm"
                       disabled={busy}
-                      title="Export or migrate this conversation to VS Code GitHub Copilot or Microsoft 365 Copilot"
+                      title="Export this conversation into universal Markdown or JSON for any 3rd-party LLM"
                       onClick={() =>
-                        setCopilotModal({
+                        setLlmExportModal({
                           sourceKind: 'conversation',
                           targetId: c.id,
-                          workspacePath: c.workspacePath || undefined,
                           label: c.title,
                         })
                       }
                     >
-                      <Send size={12} /> To Copilot
+                      <Send size={12} /> Export for LLM
                     </button>
                   )}
                   {(c.childCount ?? 0) > 0 && (
@@ -2299,21 +2289,21 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                   </div>
                   <div className="toolbar">
                     <span className="badge warning tabular">{formatBytes(b.bytes)}</span>
-                    {onExportToCopilot && b.fileStillExists && (
+                    {onExportForLlm && b.fileStillExists && (
                       <button
                         className="btn sm primary"
                         disabled={busy}
-                        title="Convert this backup archive into a VS Code Copilot or M365 Copilot package"
+                        title="Export this backup archive into universal Markdown or JSON for any 3rd-party LLM"
                         onClick={() => {
                           setShowBackupsModal(false);
-                          setCopilotModal({
+                          setLlmExportModal({
                             sourceKind: 'backup_archive',
                             sourceFilePath: b.archivePath,
                             label: b.targetName,
                           });
                         }}
                       >
-                        <Send size={11} /> To Copilot
+                        <Send size={11} /> Export for LLM
                       </button>
                     )}
                   </div>
@@ -2968,8 +2958,10 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                 Close
               </button>
             </div>
-            <div className="banner info">
-              Losslessly rewrites legacy paths across all 4 encodings (<code>file:///</code> URIs, Windows <code>\</code>, JSON <code>\\</code>, and <code>/</code>). Rotated SQLite <code>.bak-*</code> snapshots and pre-change file backups are created automatically before applying.
+            <div className="banner info" style={{ justifyContent: 'flex-start' }}>
+              <span>
+                Losslessly rewrites legacy paths across all 4 encodings (<code>file:///</code> URIs, Windows <code>\</code>, JSON <code>\\</code>, and <code>/</code>). Rotated SQLite <code>.bak-*</code> snapshots and pre-change file backups are created automatically before applying.
+              </span>
             </div>
             <div className="list-stack" style={{ gap: 8 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -3102,22 +3094,24 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
             </div>
 
             {repairLinksModal.preview && (
-              <div className="banner success" style={{ fontSize: 12 }}>
-                <strong>
-                  {repairLinksModal.preview.dryRun ? 'Dry-Run Preview:' : 'Repair Applied:'}
-                </strong>{' '}
-                {repairLinksModal.preview.totalReplacements} replacement(s) across{' '}
-                {repairLinksModal.preview.chatDbsPatched}/{repairLinksModal.preview.chatDbsScanned} chat DB(s) (
-                {repairLinksModal.preview.stepBlobsUpdated} blobs),{' '}
-                {repairLinksModal.preview.brainFilesUpdated} brain file(s),{' '}
-                {repairLinksModal.preview.transcriptFilesUpdated} transcript file(s),{' '}
-                {repairLinksModal.preview.workspaceFilesUpdated} workspace file(s), and{' '}
-                {repairLinksModal.preview.skillFilesUpdated} skill file(s).
-                {repairLinksModal.preview.backupArchiveDir && (
-                  <div className="mono" style={{ marginTop: 4, fontSize: 11 }}>
-                    Backup archive: {repairLinksModal.preview.backupArchiveDir}
-                  </div>
-                )}
+              <div className="banner success" style={{ fontSize: 12, justifyContent: 'flex-start' }}>
+                <div style={{ minWidth: 0 }}>
+                  <strong>
+                    {repairLinksModal.preview.dryRun ? 'Dry-Run Preview:' : 'Repair Applied:'}
+                  </strong>{' '}
+                  {repairLinksModal.preview.totalReplacements} replacement(s) across{' '}
+                  {repairLinksModal.preview.chatDbsPatched}/{repairLinksModal.preview.chatDbsScanned} chat DB(s) (
+                  {repairLinksModal.preview.stepBlobsUpdated} blobs),{' '}
+                  {repairLinksModal.preview.brainFilesUpdated} brain file(s),{' '}
+                  {repairLinksModal.preview.transcriptFilesUpdated} transcript file(s),{' '}
+                  {repairLinksModal.preview.workspaceFilesUpdated} workspace file(s), and{' '}
+                  {repairLinksModal.preview.skillFilesUpdated} skill file(s).
+                  {repairLinksModal.preview.backupArchiveDir && (
+                    <div className="mono" style={{ marginTop: 4, fontSize: 11, wordBreak: 'break-all' }}>
+                      Backup archive: {repairLinksModal.preview.backupArchiveDir}
+                    </div>
+                  )}
+                </div>
               </div>
             )}
 
@@ -3203,19 +3197,17 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
         </div>
       )}
 
-      {/* Export / Migrate to Copilot Modal */}
-      {copilotModal && onExportToCopilot && onDetectVsCodeWorkspaces && (
-        <CopilotMigrationModal
-          initial={copilotModal}
+      {/* Universal Export for LLM Modal */}
+      {llmExportModal && onExportForLlm && (
+        <ExportForLlmModal
+          initial={llmExportModal}
           projects={projects}
           conversations={conversations}
           backups={backups}
           busy={busy}
-          onClose={() => setCopilotModal(null)}
-          onRunMigration={onExportToCopilot}
-          onDetectVsCodeWorkspaces={onDetectVsCodeWorkspaces}
-          onOpenFolderInVsCode={onOpenFolderInVsCode}
-          onOpenFile={onOpenFile}
+          onClose={() => setLlmExportModal(null)}
+          onRunExport={onExportForLlm}
+          onOpenExportPath={onOpenExportPath}
         />
       )}
     </div>

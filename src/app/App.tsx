@@ -18,16 +18,14 @@ import type {
   BackupRecord,
   CleanGarbageResult,
   ConversationEntry,
-  CopilotMigrationOptions,
-  CopilotMigrationResult,
-  CustomDirectoryEntry,
   DeleteEmptyProjectsResult,
   ExportConversationResult,
   FilePreviewResult,
   FolderTreeResult,
   FolderTreeScopeKind,
+  LlmExportOptions,
+  LlmExportResult,
   OpenManagerPayload,
-  PathRewriteRule,
   ProjectArtifactsSyncResult,
   ProjectSummary,
   RepairLinksResult,
@@ -37,8 +35,6 @@ import type {
   TranscriptSearchMatch,
   UpdateScheduledTaskInput,
   VaultSkillsOverview,
-  VsCodeDetectionResult,
-  VsCodeOpenFolderResult,
 } from '../shared/types';
 import { APP_VERSION } from '../shared/types';
 import { extractStructured, GITHUB_URL, openExternalUrl, openFileInAuxPane } from './utils';
@@ -1260,49 +1256,32 @@ export const App: React.FC = () => {
               }
             }}
             onOpenFile={(filePath) => handleOpenFile(filePath)}
-            onExportToCopilot={async (options: CopilotMigrationOptions) => {
-              const res = await callAppTool<{ result?: CopilotMigrationResult }>(
-                'export_to_copilot',
+            onExportForLlm={async (options: LlmExportOptions) => {
+              const res = await callAppTool<{ result?: LlmExportResult }>(
+                'export_for_llm',
                 options as unknown as Record<string, unknown>,
               );
-              if (!res?.result) throw new Error('Copilot migration returned an empty result.');
+              if (!res?.result) throw new Error('LLM export returned an empty result.');
               if (!res.result.dryRun) {
-                const targetLabel =
-                  res.result.targetPlatform === 'vscode_copilot'
-                    ? 'VS Code GitHub Copilot'
-                    : 'Microsoft 365 Copilot';
                 setToast({
                   kind: res.result.warnings.length > 0 ? 'warning' : 'success',
-                  text: `Migrated ${res.result.conversationsConverted} conversation(s) to ${targetLabel}: ${res.result.outputPath}`,
+                  text: `Exported ${res.result.conversationsExported} chat(s) (~${res.result.estimatedTokens.toLocaleString()} est. tokens) to ${res.result.outputPath}`,
                 });
               }
               return res.result;
             }}
-            onDetectVsCodeWorkspaces={async (workspacePath?: string, customUserDataDir?: string) => {
-              const res = await callAppTool<Partial<VsCodeDetectionResult>>(
-                'app_detect_vscode_workspaces',
-                { workspacePath, customUserDataDir },
-              );
-              return {
-                matches: res?.matches ?? [],
-                exactMatchCount: res?.exactMatchCount ?? 0,
-                totalWorkspaceCount: res?.totalWorkspaceCount ?? 0,
-                vsCodeRunning: Boolean(res?.vsCodeRunning),
-                vsCodeCliPath: res?.vsCodeCliPath ?? null,
-                scannedRoots: res?.scannedRoots ?? [],
-              };
-            }}
-            onOpenFolderInVsCode={async (folderPath: string, customUserDataDir?: string) => {
-              const res = await callAppTool<VsCodeOpenFolderResult>(
-                'app_open_folder_in_vscode',
-                { folderPath, customUserDataDir },
-              );
-              if (!res) throw new Error('Failed to launch VS Code for folder.');
-              setToast({
-                kind: res.launched ? 'info' : 'warning',
-                text: res.message,
-              });
-              return res;
+            onOpenExportPath={async (targetPath: string, action: 'open' | 'reveal') => {
+              try {
+                const res = await callAppTool<{ message?: string }>('app_open_export_path', {
+                  path: targetPath,
+                  action,
+                });
+                if (res?.message) {
+                  setToast({ kind: 'info', text: res.message });
+                }
+              } catch (err) {
+                setToast({ kind: 'danger', text: (err as Error).message });
+              }
             }}
           />
         )}

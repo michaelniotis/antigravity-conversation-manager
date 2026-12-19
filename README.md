@@ -5,7 +5,7 @@
 An MCP App plugin for **Google Antigravity** to inspect, organize, migrate, back up, and clean Antigravity projects, conversations, transcripts, skill junctions, and heavy workspace artifacts — with an interactive webview UI inside Antigravity and structured tools for the agent.
 
 > **Repository:** <https://github.com/michaelniotis/antigravity-conversation-manager>  
-> **Latest Release:** [`v1.3.1`](https://github.com/michaelniotis/antigravity-conversation-manager/releases/tag/v1.3.1) &bull; [**Download `conversation-manager-bundle.zip`**](https://github.com/michaelniotis/antigravity-conversation-manager/releases/download/v1.3.1/conversation-manager-bundle.zip)  
+> **Latest Release:** [`v1.5.0`](https://github.com/michaelniotis/antigravity-conversation-manager/releases/tag/v1.5.0) &bull; [**Download `conversation-manager-bundle.zip`**](https://github.com/michaelniotis/antigravity-conversation-manager/releases/download/v1.5.0/conversation-manager-bundle.zip)  
 > **Author:** [Michael Niotis](https://github.com/michaelniotis) &bull; **License:** [GNU GPLv3](LICENSE)
 
 ---
@@ -29,10 +29,14 @@ An MCP App plugin for **Google Antigravity** to inspect, organize, migrate, back
 - **Skill Vault & Heavy Artifact Offloading**
   - Links/unlinks skills between a configurable Skill Vault root and global/workspace `.gemini/skills` directories via Windows NTFS junctions (`mklink /J`) while protecting local non-junction skills.
   - Archives oversized media/artifact folders from `brain/` or `recordings/` into the Skill Vault with SHA checksum tracking and one-click restore.
-- **Copilot Export & Migration (`export_to_copilot`)**
-  - Export or directly migrate individual conversations, bulk selections, whole projects, existing backup archives (`.zip` / `.tar.gz`), or exported Markdown transcripts (`.md`) to **VS Code GitHub Copilot** or **Microsoft 365 Copilot / Copilot Studio**.
-  - **VS Code GitHub Copilot:** Generates `Chat: Import Chat...` v3 `.copilot-chat.json` sessions, converts `.agent/` rules, skills, and workflows into `.github/copilot-instructions.md` (with idempotent delimited merge + `.bak-*` safety), `.github/instructions/`, `.github/skills/`, and `.github/prompts/`, and supports optional opt-in direct `workspaceStorage` injection (`chatSessions/` + `state.vscdb` backup).
-  - **Microsoft 365 Copilot / Copilot Studio:** Emits `00_COPILOT_STUDIO_INSTRUCTIONS.md` (strictly capped under 8,000 chars), `01_HANDOFF_BRIEF.md`, and auto-chunked semantic Markdown under `knowledge/` ready for M365 Copilot Notebooks, Copilot Studio Knowledge, or synced OneDrive/SharePoint folders.
+- **Universal Export for LLM (`export_for_llm`)**
+  - Export any live Antigravity **Project**, **Conversation**, **Bulk Selection**, or **Backup Archive** (`.zip` / `.tar.gz`) into clean, vendor-neutral files consumable by any third-party LLM (ChatGPT, Claude, Gemini, NotebookLM, local models, etc.).
+  - **3 Simple Output Formats** + optional **`.zip`** packaging:
+    - **Single Markdown (`.md`)** *(default)* — one portable file ready for 1-file upload or paste.
+    - **Flat Folder (`.md` files)** — numbered top-level Markdown files ready for multi-file upload.
+    - **Structured JSON (`.json`)** — clean machine-readable JSON (`antigravity-llm-export/v1`) containing metadata, turns, brain artifacts, and project rules/skills.
+  - **4 Content Toggles**: Generic LLM Handoff Header (on), Brain Plans & Artifacts with cleaned `file:///` links (on), Project Rules & Skills stripped of vendor frontmatter (on), and Tool Call Summaries (off by default for clean Q&A).
+  - **Mandatory 2-Step Dry-Run Preview**: Preview planned files, sizes, counts, and approximate token estimate before writing to a user-chosen destination folder, with post-export **Open File**, **Copy to Clipboard**, and **Reveal Folder** actions.
 - **Offline Transcript Preview**
   - Reads and searches paginated `transcript.jsonl` steps and opens referenced artifacts inside Antigravity.
 
@@ -67,7 +71,7 @@ An MCP App plugin for **Google Antigravity** to inspect, organize, migrate, back
 ### Option A: Quick Install from GitHub Release (No Build Required)
 
 1. Verify **Node.js `22.5+`** is installed on your machine and available on `PATH` (required for built-in `node:sqlite`).
-2. Download **`conversation-manager-bundle.zip`** directly from the [Latest Release (`v1.3.1`)](https://github.com/michaelniotis/antigravity-conversation-manager/releases/download/v1.3.1/conversation-manager-bundle.zip) (or the [v1.3.1 Release page](https://github.com/michaelniotis/antigravity-conversation-manager/releases/tag/v1.3.1)).
+2. Download **`conversation-manager-bundle.zip`** directly from the [Latest Release (`v1.5.0`)](https://github.com/michaelniotis/antigravity-conversation-manager/releases/download/v1.5.0/conversation-manager-bundle.zip) (or the [v1.5.0 Release page](https://github.com/michaelniotis/antigravity-conversation-manager/releases/tag/v1.5.0)).
    - The portable zip contains just **4 self-contained files** (`plugin.json`, `mcp_config.json`, `server.mjs` with all dependencies & gzipped UI embedded, and `assets/logo.svg`). No `npm install` or `node_modules` is required.
 3. Extract directly into your Antigravity global plugins directory (`plugin.json` must sit directly inside `conversation-manager/`, not nested in an extra folder):
 
@@ -114,9 +118,9 @@ Plugin state is persisted separately in `${PLUGIN_DATA}` (`--data-dir=${PLUGIN_D
 
 ---
 
-## MCP Tools Reference (21 Tools)
+## MCP Tools Reference
 
-### Model & App Tools (11)
+### Model & App Tools
 
 | Tool | Purpose |
 | :--- | :--- |
@@ -133,10 +137,10 @@ Plugin state is persisted separately in `${PLUGIN_DATA}` (`--data-dir=${PLUGIN_D
 | `clean_garbage` | Scan (`dryRun`) or purge dead `0 B` stubs across SQLite + `agyhub_summaries_proto.pb`, dead locks, stale backups, and optional orphans |
 | `sync_project_artifacts` | Organize reflected `.artifacts/{brain,exports,backups}` folders with live NTFS junctions inside each registered project |
 | `repair_legacy_links` | Losslessly rewrite legacy workspace paths across chat step protobuf DBs, `brain/*.md` artifacts, transcripts, workspace files, and global skills |
-| `export_to_copilot` | Export or directly migrate conversations, projects, `.zip`/`.tar.gz` backups, or `.md` exports to VS Code GitHub Copilot or Microsoft 365 Copilot / Copilot Studio |
+| `export_for_llm` | Export a project, conversation, bulk selection, or backup archive into universal Single Markdown (`.md`), Flat Folder (`.md`), or Structured JSON (`.json`) (optionally `.zip`) for any 3rd-party LLM |
 
 ### App-Only UI Tools
-Used internally by the embedded React frontend over the `@modelcontextprotocol/ext-apps` bridge: `app_refresh_all`, `app_preview_transcript`, `app_manage_conversation`, `app_bulk_conversations`, `app_set_vault_config`, `app_manage_config`, `app_manage_backups`, `app_delete_project`, `app_manage_vault_skills`, `app_scan_artifacts`, `app_detect_vscode_workspaces`, and `app_open_folder_in_vscode`.
+Used internally by the embedded React frontend over the `@modelcontextprotocol/ext-apps` bridge: `app_refresh_all`, `app_preview_transcript`, `app_manage_conversation`, `app_bulk_conversations`, `app_set_vault_config`, `app_manage_config`, `app_manage_backups`, `app_delete_project`, `app_manage_vault_skills`, `app_scan_artifacts`, and `app_open_export_path`.
 
 ---
 
@@ -165,7 +169,8 @@ antigravity-conversation-manager/
 │   ├── build-server.mjs        # Bundles server + embeds gzipped dist/index.html into dist/server.mjs
 │   └── deploy.mjs              # Deploys flat 4-file plugin & optionally zips dist/conversation-manager-bundle.zip
 └── tests/
-    └── storageManager.test.ts  # Vitest unit & stdio MCP integration suite
+    ├── storageManager.test.ts  # Vitest unit & stdio MCP integration suite
+    └── llmExporter.test.ts     # Universal Export for LLM unit & integration suite
 ```
 
 ---
