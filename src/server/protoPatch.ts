@@ -279,17 +279,19 @@ export function collectProjectConversationIds(
 }
 
 /**
- * Updates `workspace_uris`, binary `raw_summary` blobs across GUI + CLI summary DBs,
- * and per-conversation `trajectory_metadata_blob` SQLite files for all conversations
- * belonging to `projectId` (creating rotated `.bak-*` snapshots first).
+ * Updates `workspace_uris` (preserving all multi-folder URIs), binary `raw_summary` blobs across
+ * GUI + CLI summary DBs, and per-conversation `trajectory_metadata_blob` SQLite files for all
+ * conversations belonging to `projectId` (creating rotated `.bak-*` snapshots first).
  */
-export function syncProjectWorkspaceUriInDbs(
+export function syncProjectWorkspaceUrisInDbs(
   paths: GeminiPaths,
   projectId: string,
-  newFolderUri: string,
+  folderUris: string[],
 ): number {
+  const cleanUris = folderUris.map((u) => u.trim()).filter(Boolean);
   const syncedConvIds = new Set<string>();
-  const newWorkspaceUris = JSON.stringify([newFolderUri]);
+  const newWorkspaceUris = cleanUris.length > 0 ? JSON.stringify(cleanUris) : '';
+  const primaryFolderUri = cleanUris[0] ?? '';
 
   for (const dbPath of [paths.summariesDb, paths.cliSummariesDb]) {
     if (!fs.existsSync(dbPath)) continue;
@@ -324,7 +326,7 @@ export function syncProjectWorkspaceUriInDbs(
           newWorkspaceUris,
           projectId,
         );
-        if (matchingRows.some((mr) => mr.raw_summary && mr.raw_summary.length > 0)) {
+        if (primaryFolderUri && matchingRows.some((mr) => mr.raw_summary && mr.raw_summary.length > 0)) {
           const stmtRaw = rw.prepare(
             'UPDATE conversation_summaries SET raw_summary = ? WHERE conversation_id = ?',
           );
@@ -332,7 +334,7 @@ export function syncProjectWorkspaceUriInDbs(
             if (!mr.raw_summary || mr.raw_summary.length === 0) continue;
             try {
               const patched = patchConversationSummaryProto(mr.raw_summary, {
-                workspaceUri: newFolderUri,
+                workspaceUri: primaryFolderUri,
               });
               stmtRaw.run(patched, mr.conversation_id);
             } catch {
@@ -361,13 +363,21 @@ export function syncProjectWorkspaceUriInDbs(
     }
   }
 
-  if (syncedConvIds.size > 0) {
+  if (primaryFolderUri && syncedConvIds.size > 0) {
     patchTrajectoryDbFiles(paths, Array.from(syncedConvIds), {
-      workspaceUri: newFolderUri,
+      workspaceUri: primaryFolderUri,
     });
   }
 
   return syncedConvIds.size;
+}
+
+export function syncProjectWorkspaceUriInDbs(
+  paths: GeminiPaths,
+  projectId: string,
+  newFolderUri: string,
+): number {
+  return syncProjectWorkspaceUrisInDbs(paths, projectId, newFolderUri ? [newFolderUri] : []);
 }
 
 const ENTRY_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

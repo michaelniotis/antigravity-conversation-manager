@@ -4,9 +4,11 @@ import {
   ArrowUpDown,
   CheckSquare,
   Clock,
+  Copy,
   Eye,
   FileDown,
   FileText,
+  Folder,
   FolderInput,
   FolderPlus,
   FolderTree,
@@ -24,7 +26,9 @@ import {
   Settings,
   Sparkles,
   Square,
+  Star,
   Trash2,
+  X,
 } from 'lucide-react';
 import type {
   BackupFormat,
@@ -91,6 +95,7 @@ interface ProjectsTabProps {
   }) => Promise<void>;
   onMigrateProject: (params: {
     projectId: string;
+    sourceFolderPath?: string;
     targetFolderPath: string;
     sourceMode: MigrateSourceMode;
     newName?: string;
@@ -98,10 +103,27 @@ interface ProjectsTabProps {
   onRenameUpdateProject: (params: {
     projectId: string;
     name?: string;
+    sourceFolderPath?: string;
     targetFolderPath?: string;
     pathChangeMode?: 'rename' | 'migrate' | 'rebind_only';
     sourceMode?: MigrateSourceMode;
   }) => Promise<void>;
+  onAddProjectFolder?: (params: {
+    projectId: string;
+    folderPath: string;
+    createFolderIfMissing: boolean;
+    makePrimary: boolean;
+  }) => Promise<void>;
+  onRemoveProjectFolder?: (params: {
+    projectId: string;
+    folderPath: string;
+  }) => Promise<void>;
+  onSetPrimaryProjectFolder?: (params: {
+    projectId: string;
+    folderPath: string;
+  }) => Promise<void>;
+  workspaceBookmarks?: string[];
+  onNotify?: (kind: 'info' | 'success' | 'warning' | 'danger', text: string) => void;
   onDeleteProject: (params: {
     projectId: string;
     confirmName?: string;
@@ -155,7 +177,7 @@ interface ProjectsTabProps {
   }) => Promise<void>;
   onAttachContextToChat?: (conv: ConversationEntry) => Promise<void>;
   onJumpToArtifacts: (conversationId: string, projectId: string) => void;
-  onJumpToTree?: (scopeKind: 'workspace' | 'conversation', targetId: string) => void;
+  onJumpToTree?: (scopeKind: 'workspace' | 'conversation', targetId: string, folderPath?: string) => void;
   onJumpToScheduled?: (sidecarId: string) => void;
   onSyncProjectArtifacts?: (projectId?: string) => Promise<void>;
   onRepairLegacyLinks?: (params: {
@@ -223,6 +245,11 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
   onMoveConversation,
   onMigrateProject,
   onRenameUpdateProject,
+  onAddProjectFolder,
+  onRemoveProjectFolder,
+  onSetPrimaryProjectFolder,
+  workspaceBookmarks,
+  onNotify,
   onDeleteProject,
   onDeleteEmptyProjects,
   onBackupConversation,
@@ -312,6 +339,7 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
 
   const [migrateModal, setMigrateModal] = useState<{
     project: ProjectSummary;
+    sourceFolderPath: string;
     targetFolderPath: string;
     newName: string;
     sourceMode: MigrateSourceMode;
@@ -320,21 +348,50 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
   const [editProjectModal, setEditProjectModal] = useState<{
     project: ProjectSummary;
     name: string;
+    sourceFolderPath: string;
     targetFolderPath: string;
     renameFolderWithName: boolean;
     pathChangeMode: 'rename' | 'migrate' | 'rebind_only';
     sourceMode: MigrateSourceMode;
   } | null>(null);
 
-  const openRenameProjectModal = (p: ProjectSummary) =>
+  const [addFolderModal, setAddFolderModal] = useState<{
+    project: ProjectSummary;
+    folderPath: string;
+    createFolderIfMissing: boolean;
+    makePrimary: boolean;
+  } | null>(null);
+
+  const [unlinkFolderModal, setUnlinkFolderModal] = useState<{
+    project: ProjectSummary;
+    folderPath: string;
+  } | null>(null);
+
+  const copyFolderPath = async (folderPath: string) => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(folderPath);
+        onNotify?.('success', `Copied path: ${folderPath}`);
+        return;
+      }
+    } catch {
+      // fall through
+    }
+    onNotify?.('info', folderPath);
+  };
+
+  const openRenameProjectModal = (p: ProjectSummary, sourceFolderPath?: string) => {
+    const chosenSource = sourceFolderPath || p.workspacePaths[0] || '';
     setEditProjectModal({
       project: p,
       name: p.name,
-      targetFolderPath: p.workspacePaths[0] || '',
+      sourceFolderPath: chosenSource,
+      targetFolderPath: chosenSource,
       renameFolderWithName: false,
       pathChangeMode: 'rename',
       sourceMode: 'keep_source',
     });
+  };
 
   const [deleteProjectModal, setDeleteProjectModal] = useState<{
     project: ProjectSummary;
@@ -742,8 +799,22 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                           </span>
                         )}
                       </div>
-                      <div className={`stat-label mono truncate ${p.isVirtual ? 'virtual-label' : ''}`}>
-                        {p.workspacePaths[0] || (p.isVirtual ? 'Virtual scope' : p.id)}
+                      <div
+                        style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}
+                        title={p.workspacePaths.length > 0 ? p.workspacePaths.join('\n') : undefined}
+                      >
+                        <div className={`stat-label mono truncate ${p.isVirtual ? 'virtual-label' : ''}`} style={{ flex: 1, minWidth: 0 }}>
+                          {p.workspacePaths[0] || (p.isVirtual ? 'Virtual scope' : p.id)}
+                        </div>
+                        {p.workspacePaths.length > 1 && (
+                          <span
+                            className="badge info tabular"
+                            style={{ fontSize: 9, padding: '0 4px', lineHeight: '14px', flexShrink: 0 }}
+                            title={`${p.workspacePaths.length} folders:\n${p.workspacePaths.join('\n')}`}
+                          >
+                            +{p.workspacePaths.length - 1}
+                          </span>
+                        )}
                       </div>
                     </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -869,9 +940,16 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                     </span>
                   )}
                 </div>
-                <div className={`stat-label mono truncate ${selectedProject.isVirtual ? 'virtual-label' : ''}`}>
-                  {selectedProject.workspacePaths[0] || (selectedProject.isVirtual ? `Virtual scope · ${selectedProject.id}` : selectedProject.id)}
-                </div>
+                {selectedProject.isVirtual || selectedProject.workspacePaths.length === 0 ? (
+                  <div className={`stat-label mono truncate ${selectedProject.isVirtual ? 'virtual-label' : ''}`}>
+                    {selectedProject.isVirtual ? `Virtual scope · ${selectedProject.id}` : selectedProject.id}
+                  </div>
+                ) : (
+                  <div className="stat-label mono">
+                    {selectedProject.workspacePaths.length}{' '}
+                    {selectedProject.workspacePaths.length === 1 ? 'folder' : 'folders'} configured
+                  </div>
+                )}
               </div>
               <div className="toolbar">
                 {!selectedProject.isVirtual && (
@@ -887,14 +965,16 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                   <button
                     className="btn sm"
                     disabled={busy}
-                    onClick={() =>
+                    onClick={() => {
+                      const srcPath = selectedProject.workspacePaths[0];
                       setMigrateModal({
                         project: selectedProject,
+                        sourceFolderPath: srcPath,
                         targetFolderPath: joinChildPath(projectsRoot, selectedProject.name),
                         newName: selectedProject.name,
                         sourceMode: 'keep_source',
-                      })
-                    }
+                      });
+                    }}
                   >
                     <FolderInput size={12} /> Migrate Folder
                   </button>
@@ -983,6 +1063,127 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                   )}
               </div>
             </div>
+            {!selectedProject.isVirtual && selectedProject.workspacePaths.length > 0 && (
+              <div
+                style={{
+                  borderTop: '1px solid var(--border-2)',
+                  marginTop: 8,
+                  paddingTop: 8,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <span className="stat-label" style={{ fontWeight: 600 }}>
+                    Project Folders ({selectedProject.workspacePaths.length})
+                  </span>
+                  {onAddProjectFolder && (
+                    <button
+                      type="button"
+                      className="btn sm"
+                      disabled={busy}
+                      title="Attach an additional folder to this project in ~/.gemini/config/projects/"
+                      onClick={() =>
+                        setAddFolderModal({
+                          project: selectedProject,
+                          folderPath: '',
+                          createFolderIfMissing: false,
+                          makePrimary: false,
+                        })
+                      }
+                    >
+                      <FolderPlus size={11} /> + Add Folder
+                    </button>
+                  )}
+                </div>
+                <div className="list-stack" style={{ gap: 4 }}>
+                  {selectedProject.workspacePaths.map((wp, idx) => {
+                    const canUnlink = selectedProject.workspacePaths.length > 1;
+                    return (
+                      <div
+                        key={wp}
+                        className="list-row"
+                        style={{ padding: '4px 8px', alignItems: 'center', gap: 8 }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flex: 1 }}>
+                          <Folder size={13} style={{ color: 'var(--fg-info)', flexShrink: 0 }} />
+                          {selectedProject.workspacePaths.length > 1 && idx === 0 && (
+                            <span
+                              className="badge info"
+                              style={{ fontSize: 9, padding: '0 5px', lineHeight: '15px', flexShrink: 0 }}
+                              title="Primary folder (used for .artifacts/ sync and default backup routing)"
+                            >
+                              Primary
+                            </span>
+                          )}
+                          <span className="mono truncate" style={{ fontSize: 12 }} title={wp}>
+                            {wp}
+                          </span>
+                        </div>
+                        <div className="toolbar" style={{ gap: 4, flexShrink: 0 }}>
+                          {onJumpToTree && (
+                            <button
+                              type="button"
+                              className="btn sm"
+                              disabled={busy}
+                              title={`Inspect folder tree for ${wp}`}
+                              onClick={() => onJumpToTree('workspace', selectedProject.id, wp)}
+                            >
+                              <FolderTree size={11} /> Tree
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="btn sm"
+                            title={`Copy path: ${wp}`}
+                            onClick={() => void copyFolderPath(wp)}
+                          >
+                            <Copy size={11} />
+                          </button>
+                          {idx > 0 && onSetPrimaryProjectFolder && (
+                            <button
+                              type="button"
+                              className="btn sm"
+                              disabled={busy}
+                              title="Promote to Primary folder (index 0)"
+                              onClick={() =>
+                                void onSetPrimaryProjectFolder({
+                                  projectId: selectedProject.id,
+                                  folderPath: wp,
+                                })
+                              }
+                            >
+                              <Star size={11} /> Set Primary
+                            </button>
+                          )}
+                          {onRemoveProjectFolder && (
+                            <button
+                              type="button"
+                              className="btn sm danger"
+                              disabled={busy || !canUnlink}
+                              title={
+                                canUnlink
+                                  ? `Unlink "${wp}" from project (files on disk remain untouched)`
+                                  : 'Cannot unlink the last remaining folder of a workspace project'
+                              }
+                              onClick={() =>
+                                setUnlinkFolderModal({
+                                  project: selectedProject,
+                                  folderPath: wp,
+                                })
+                              }
+                            >
+                              <X size={11} />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -1745,9 +1946,36 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                 Cancel
               </button>
             </div>
-            <div className="stat-label mono">
-              From: {migrateModal.project.workspacePaths[0]}
-            </div>
+            {migrateModal.project.workspacePaths.length > 1 ? (
+              <>
+                <label className="stat-label">Source Folder to Migrate</label>
+                <select
+                  className="select mono"
+                  value={migrateModal.sourceFolderPath}
+                  onChange={(e) => {
+                    const nextSrc = e.target.value;
+                    const segs = nextSrc.replace(/[\\/]+$/, '').split(/[\\/]/);
+                    const folderName = segs[segs.length - 1] || migrateModal.project.name;
+                    setMigrateModal({
+                      ...migrateModal,
+                      sourceFolderPath: nextSrc,
+                      targetFolderPath: joinChildPath(projectsRoot, folderName),
+                    });
+                  }}
+                >
+                  {migrateModal.project.workspacePaths.map((wp, idx) => (
+                    <option key={wp} value={wp}>
+                      {idx === 0 ? '[Primary] ' : ''}
+                      {wp}
+                    </option>
+                  ))}
+                </select>
+              </>
+            ) : (
+              <div className="stat-label mono">
+                From: {migrateModal.sourceFolderPath}
+              </div>
+            )}
             <label className="stat-label">Target Destination Folder (new or empty dir)</label>
             <input
               className="input mono"
@@ -1781,7 +2009,7 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
               <option value="delete_source">Delete Original Source Folder After Verify</option>
             </select>
             <div className="stat-label">
-              Preserves .git, .agents, hidden files, empty folders, timestamps, .agents/skills/* NTFS Junctions, and syncs conversation_summaries.db workspace_uris.
+              Preserves .git, .agents, hidden files, empty folders, timestamps, .agents/skills/* NTFS Junctions, and syncs all project workspace_uris in conversation_summaries.db.
             </div>
             <div className="toolbar" style={{ justifyContent: 'flex-end' }}>
               <button
@@ -1790,6 +2018,7 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                 onClick={async () => {
                   await onMigrateProject({
                     projectId: migrateModal.project.id,
+                    sourceFolderPath: migrateModal.sourceFolderPath,
                     targetFolderPath: migrateModal.targetFolderPath.trim(),
                     sourceMode: migrateModal.sourceMode,
                     newName:
@@ -1810,7 +2039,7 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
 
       {/* Rename Project Modal (with Fast In-Place Folder Rename & Migration) */}
       {editProjectModal && (() => {
-        const curPath = editProjectModal.project.workspacePaths[0] || '';
+        const curPath = editProjectModal.sourceFolderPath || editProjectModal.project.workspacePaths[0] || '';
         const targetTrimmed = editProjectModal.targetFolderPath.trim();
         const cleanExact = (p: string) => p.trim().replace(/[\\/]+$/, '');
         const pathChanged =
@@ -1841,6 +2070,31 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                   });
                 }}
               />
+              {editProjectModal.project.workspacePaths.length > 1 && (
+                <>
+                  <label className="stat-label">Target Project Folder to Edit / Rename</label>
+                  <select
+                    className="select mono"
+                    value={curPath}
+                    onChange={(e) => {
+                      const nextSrc = e.target.value;
+                      setEditProjectModal({
+                        ...editProjectModal,
+                        sourceFolderPath: nextSrc,
+                        targetFolderPath: nextSrc,
+                        renameFolderWithName: false,
+                      });
+                    }}
+                  >
+                    {editProjectModal.project.workspacePaths.map((wp, idx) => (
+                      <option key={wp} value={wp}>
+                        {idx === 0 ? '[Primary] ' : ''}
+                        {wp}
+                      </option>
+                    ))}
+                  </select>
+                </>
+              )}
               {curPath && (
                 <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
                   <input
@@ -1858,7 +2112,7 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                       });
                     }}
                   />
-                  Also rename folder on disk to match new project name
+                  Also rename selected folder on disk to match new project name
                 </label>
               )}
               <label className="stat-label">Workspace Folder Path (editable)</label>
@@ -1936,6 +2190,7 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                     await onRenameUpdateProject({
                       projectId: editProjectModal.project.id,
                       name: editProjectModal.name.trim(),
+                      sourceFolderPath: curPath || undefined,
                       targetFolderPath: pathChanged ? targetTrimmed : undefined,
                       pathChangeMode: pathChanged ? editProjectModal.pathChangeMode : undefined,
                       sourceMode:
@@ -1960,10 +2215,189 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
         );
       })()}
 
+      {/* Add Folder to Project Modal */}
+      {addFolderModal && (() => {
+        const attachedLower = new Set(
+          addFolderModal.project.workspacePaths.map((p) => normalizePathCmp(p)),
+        );
+        const quickSuggestions = Array.from(
+          new Set([
+            ...unregisteredFolders.map((u) => u.fullPath),
+            ...(workspaceBookmarks ?? []),
+          ]),
+        )
+          .filter((p) => p && !attachedLower.has(normalizePathCmp(p)))
+          .slice(0, 8);
+        const candidateTrimmed = addFolderModal.folderPath.trim();
+        const isDuplicate = Boolean(
+          candidateTrimmed && attachedLower.has(normalizePathCmp(candidateTrimmed)),
+        );
+        const isProtected = Boolean(
+          candidateTrimmed && isProtectedPathClient(candidateTrimmed, projectsRoot),
+        );
+
+        return (
+          <div className="modal-backdrop" onClick={() => setAddFolderModal(null)}>
+            <div className="modal-box" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 560 }}>
+              <div className="card-header">
+                <span>Add Folder to {addFolderModal.project.name}</span>
+                <button className="btn sm" onClick={() => setAddFolderModal(null)}>
+                  Cancel
+                </button>
+              </div>
+              <div className="banner info" style={{ justifyContent: 'flex-start' }}>
+                <span>
+                  Attaches an additional workspace folder to{' '}
+                  <code>~/.gemini/config/projects/{addFolderModal.project.id}.json</code>{' '}
+                  (matching Antigravity&apos;s native <strong>+ Add Folder</strong> setting).
+                </span>
+              </div>
+              <label className="stat-label">Folder Path</label>
+              <input
+                className="input mono"
+                placeholder={joinChildPath(projectsRoot, 'additional-folder')}
+                value={addFolderModal.folderPath}
+                onChange={(e) =>
+                  setAddFolderModal({ ...addFolderModal, folderPath: e.target.value })
+                }
+              />
+              {isDuplicate && (
+                <div className="stat-label" style={{ color: 'var(--fg-warning)' }}>
+                  This folder is already attached to {addFolderModal.project.name}.
+                </div>
+              )}
+              {isProtected && (
+                <div className="stat-label" style={{ color: 'var(--fg-danger)' }}>
+                  Protected root folders (drive roots or projects root) cannot be attached.
+                </div>
+              )}
+              {quickSuggestions.length > 0 && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <span className="stat-label">Quick-pick Unregistered / Bookmarked Folders</span>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                    {quickSuggestions.map((sp) => {
+                      const segs = sp.replace(/[\\/]+$/, '').split(/[\\/]/);
+                      const shortName = segs[segs.length - 1] || sp;
+                      return (
+                        <button
+                          key={sp}
+                          type="button"
+                          className="btn sm"
+                          title={sp}
+                          onClick={() =>
+                            setAddFolderModal({ ...addFolderModal, folderPath: sp })
+                          }
+                        >
+                          <Folder size={11} /> {shortName}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+                <input
+                  type="checkbox"
+                  checked={addFolderModal.createFolderIfMissing}
+                  onChange={(e) =>
+                    setAddFolderModal({
+                      ...addFolderModal,
+                      createFolderIfMissing: e.target.checked,
+                    })
+                  }
+                />
+                Create folder on disk if it does not exist yet
+              </label>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+                <input
+                  type="checkbox"
+                  checked={addFolderModal.makePrimary}
+                  onChange={(e) =>
+                    setAddFolderModal({
+                      ...addFolderModal,
+                      makePrimary: e.target.checked,
+                    })
+                  }
+                />
+                Set as Primary folder (index 0 — used for .artifacts/ sync)
+              </label>
+              <div className="toolbar" style={{ justifyContent: 'flex-end' }}>
+                <button
+                  className="btn primary"
+                  disabled={busy || !candidateTrimmed || isDuplicate || isProtected || !onAddProjectFolder}
+                  onClick={async () => {
+                    if (!onAddProjectFolder) return;
+                    try {
+                      await onAddProjectFolder({
+                        projectId: addFolderModal.project.id,
+                        folderPath: candidateTrimmed,
+                        createFolderIfMissing: addFolderModal.createFolderIfMissing,
+                        makePrimary: addFolderModal.makePrimary,
+                      });
+                      setAddFolderModal(null);
+                    } catch {
+                      // error toast already surfaced by App
+                    }
+                  }}
+                >
+                  <FolderPlus size={12} /> Attach Folder
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Unlink Folder Confirmation Modal */}
+      {unlinkFolderModal && (
+        <div className="modal-backdrop" onClick={() => setUnlinkFolderModal(null)}>
+          <div className="modal-box" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 520 }}>
+            <div className="card-header">
+              <span>Unlink Folder from {unlinkFolderModal.project.name}</span>
+              <button className="btn sm" onClick={() => setUnlinkFolderModal(null)}>
+                Cancel
+              </button>
+            </div>
+            <div className="banner info" style={{ justifyContent: 'flex-start' }}>
+              <span>
+                This only removes the folder reference from{' '}
+                <code>~/.gemini/config/projects/{unlinkFolderModal.project.id}.json</code>.{' '}
+                <strong>No files or directories on disk will be deleted.</strong>
+              </span>
+            </div>
+            <div className="stat-label mono" style={{ wordBreak: 'break-all' }}>
+              {unlinkFolderModal.folderPath}
+            </div>
+            <div className="toolbar" style={{ justifyContent: 'flex-end' }}>
+              <button
+                className="btn danger"
+                disabled={busy || !onRemoveProjectFolder}
+                onClick={async () => {
+                  if (!onRemoveProjectFolder) return;
+                  try {
+                    await onRemoveProjectFolder({
+                      projectId: unlinkFolderModal.project.id,
+                      folderPath: unlinkFolderModal.folderPath,
+                    });
+                    setUnlinkFolderModal(null);
+                  } catch {
+                    // error toast already surfaced by App
+                  }
+                }}
+              >
+                <X size={12} /> Unlink Folder
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Delete Empty Project Confirmation Modal */}
       {deleteProjectModal && (() => {
-        const wsPath = deleteProjectModal.project.workspacePaths[0] || '';
-        const folderProtected = !wsPath || isProtectedPathClient(wsPath, projectsRoot);
+        const wsPaths = deleteProjectModal.project.workspacePaths;
+        const wsPath = wsPaths[0] || '';
+        const isMultiFolder = wsPaths.length > 1;
+        const folderProtected = !wsPath || isMultiFolder || isProtectedPathClient(wsPath, projectsRoot);
         return (
           <div className="modal-backdrop" onClick={() => setDeleteProjectModal(null)}>
             <div className="modal-box" onClick={(e) => e.stopPropagation()}>
@@ -1973,11 +2407,13 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                   Cancel
                 </button>
               </div>
-              <div className="banner warning">
-                This project has 0 real conversations
-                {getGarbageStubCount(deleteProjectModal.project) > 0
-                  ? ` (${getGarbageStubCount(deleteProjectModal.project)} empty 0 B garbage stub(s) will also be cleaned automatically)`
-                  : ''}. By default, only its ~/.gemini/config/projects/ registration is removed and files on disk remain untouched.
+              <div className="banner warning" style={{ justifyContent: 'flex-start' }}>
+                <span>
+                  This project has 0 real conversations
+                  {getGarbageStubCount(deleteProjectModal.project) > 0
+                    ? ` (${getGarbageStubCount(deleteProjectModal.project)} empty 0 B garbage stub(s) will also be cleaned automatically)`
+                    : ''}. By default, only its <code>~/.gemini/config/projects/</code> registration is removed and files on disk remain untouched.
+                </span>
               </div>
               {wsPath && (
                 <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
@@ -1995,7 +2431,12 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                   Also delete workspace folder from disk ({wsPath})
                 </label>
               )}
-              {folderProtected && wsPath && (
+              {isMultiFolder && (
+                <div className="stat-label">
+                  Disk deletion disabled for multi-folder projects ({wsPaths.length} folders attached). Unlink extra folders first or delete the registration only.
+                </div>
+              )}
+              {!isMultiFolder && folderProtected && wsPath && (
                 <div className="stat-label">
                   Disk deletion disabled: folder is protected ({wsPath}).
                 </div>
@@ -2192,7 +2633,13 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                       })
                     }
                   />
-                  Include full project workspace folder
+                  Include full project workspace folder(s)
+                  {(() => {
+                    const targetProj = projects.find((p) => p.id === backupModal.targetId);
+                    return targetProj && targetProj.workspacePaths.length > 1
+                      ? ` (${targetProj.workspacePaths.length} folders)`
+                      : '';
+                  })()}
                 </label>
                 {backupModal.includeWorkspace && (
                   <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>

@@ -33,7 +33,7 @@ import {
   patchConversationSummaryProto,
   patchTrajectoryDbFiles,
   pruneSummariesProtoFile,
-  syncProjectWorkspaceUriInDbs,
+  syncProjectWorkspaceUrisInDbs,
   updateHubSummariesProto,
 } from '../protoPatch.js';
 import {
@@ -1570,10 +1570,250 @@ export class ProjectsConversationsService {
     return results.sort((a, b) => a.name.localeCompare(b.name));
   }
 
+  private buildProjectSummaryFromRaw(
+    projectId: string,
+    rawProj: {
+      name?: string;
+      sidecar?: unknown;
+      projectResources?: { resources?: Array<{ folderUri?: string }> };
+    },
+  ): ProjectSummary {
+    const folderUris = (rawProj.projectResources?.resources ?? [])
+      .map((r) => r.folderUri || '')
+      .filter(Boolean);
+    const workspacePaths = folderUris.map(folderUriToPath).filter(Boolean);
+    return {
+      id: projectId,
+      name: String(rawProj.name || projectId),
+      workspacePaths,
+      folderUris,
+      conversationCount: 0,
+      totalBytes: 0,
+      isVirtual: workspacePaths.length === 0,
+      hasConfigFile: true,
+      isSidecar: Boolean(rawProj.sidecar),
+    };
+  }
+
+  private findResourceIndexByPath(
+    resources: Array<{ folderUri?: string }>,
+    targetFolderPath?: string,
+  ): number {
+    if (!targetFolderPath?.trim()) {
+      return resources.length > 0 ? 0 : -1;
+    }
+    const normTarget = path.resolve(targetFolderPath.trim()).toLowerCase();
+    for (let i = 0; i < resources.length; i += 1) {
+      const uri = resources[i]?.folderUri || '';
+      if (!uri) continue;
+      if (path.resolve(folderUriToPath(uri)).toLowerCase() === normTarget) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  addProjectFolder(params: {
+    projectId: string;
+    folderPath: string;
+    createFolderIfMissing?: boolean;
+    makePrimary?: boolean;
+  }): ProjectSummary {
+    const projectJsonPath = path.join(this.paths.projectsDir, `${params.projectId}.json`);
+    if (!fs.existsSync(projectJsonPath)) {
+      throw new Error(`Project config not found: ${projectJsonPath}`);
+    }
+    const rawProj = JSON.parse(fs.readFileSync(projectJsonPath, 'utf8')) as {
+      id?: string;
+      name?: string;
+      projectResources?: { resources?: Array<{ folderUri?: string }> };
+      sidecar?: unknown;
+      [key: string]: unknown;
+    };
+
+    const existingResources = Array.isArray(rawProj.projectResources?.resources)
+      ? [...rawProj.projectResources!.resources!]
+      : [];
+
+    if (
+      params.projectId === 'outside-of-project' ||
+      params.projectId === 'default-cli-project' ||
+      (rawProj.sidecar && existingResources.length === 0)
+    ) {
+      throw new Error(`Cannot add folders to virtual/sidecar project "${params.projectId}".`);
+    }
+
+    const rawCandidate = params.folderPath?.trim();
+    if (!rawCandidate) {
+      throw new Error('Folder path cannot be empty.');
+    }
+    const candidate = path.resolve(rawCandidate);
+    if (this.isProtectedRootPath(candidate)) {
+      throw new Error(`Refusing to attach protected root folder: ${candidate}`);
+    }
+
+    if (params.createFolderIfMissing) {
+      fs.mkdirSync(candidate, { recursive: true });
+    } else if (!fs.existsSync(candidate) || !fs.statSync(candidate).isDirectory()) {
+      throw new Error(`Target folder does not exist or is not a directory: ${candidate}`);
+    }
+
+    if (this.findResourceIndexByPath(existingResources, candidate) >= 0) {
+      throw new Error(
+        `Folder is already attached to project "${rawProj.name || params.projectId}": ${candidate}`,
+      );
+    }
+
+    const newUri = pathToFolderUri(candidate);
+    if (params.makePrimary) {
+      existingResources.unshift({ folderUri: newUri });
+    } else {
+      existingResources.push({ folderUri: newUri });
+    }
+    rawProj.projectResources = {
+      ...(rawProj.projectResources ?? {}),
+      resources: existingResources,
+    };
+
+    const tmpFile = `${projectJsonPath}.${process.pid}.tmp`;
+    fs.writeFileSync(tmpFile, JSON.stringify(rawProj, null, 2), 'utf8');
+    fs.renameSync(tmpFile, projectJsonPath);
+
+    const allUris = existingResources.map((r) => r.folderUri || '').filter(Boolean);
+    syncProjectWorkspaceUrisInDbs(this.paths, params.projectId, allUris);
+
+    if (this.state) {
+      const cfg = this.state.getConfig();
+      if (!cfg.workspaceBookmarks.some((b) => path.resolve(b).toLowerCase() === candidate.toLowerCase())) {
+        this.state.saveConfig({ workspaceBookmarks: [...cfg.workspaceBookmarks, candidate] });
+      }
+    }
+
+    return this.buildProjectSummaryFromRaw(params.projectId, rawProj);
+  }
+
+  removeProjectFolder(params: { projectId: string; folderPath: string }): ProjectSummary {
+    const projectJsonPath = path.join(this.paths.projectsDir, `${params.projectId}.json`);
+    if (!fs.existsSync(projectJsonPath)) {
+      throw new Error(`Project config not found: ${projectJsonPath}`);
+    }
+    const rawProj = JSON.parse(fs.readFileSync(projectJsonPath, 'utf8')) as {
+      id?: string;
+      name?: string;
+      projectResources?: { resources?: Array<{ folderUri?: string }> };
+      sidecar?: unknown;
+      [key: string]: unknown;
+    };
+
+    const existingResources = Array.isArray(rawProj.projectResources?.resources)
+      ? [...rawProj.projectResources!.resources!]
+      : [];
+
+    if (
+      params.projectId === 'outside-of-project' ||
+      params.projectId === 'default-cli-project' ||
+      (rawProj.sidecar && existingResources.length === 0)
+    ) {
+      throw new Error(`Cannot remove folders from virtual/sidecar project "${params.projectId}".`);
+    }
+
+    const rawTarget = params.folderPath?.trim();
+    if (!rawTarget) {
+      throw new Error('Folder path is required to unlink a folder.');
+    }
+    const normTarget = path.resolve(rawTarget);
+    const matchIdx = this.findResourceIndexByPath(existingResources, normTarget);
+    if (matchIdx < 0) {
+      throw new Error(
+        `Folder "${normTarget}" is not attached to project "${rawProj.name || params.projectId}".`,
+      );
+    }
+    if (existingResources.length <= 1) {
+      throw new Error(
+        `Cannot unlink the last remaining folder of project "${rawProj.name || params.projectId}". Add another folder first or delete the project instead.`,
+      );
+    }
+
+    existingResources.splice(matchIdx, 1);
+    rawProj.projectResources = {
+      ...(rawProj.projectResources ?? {}),
+      resources: existingResources,
+    };
+
+    const tmpFile = `${projectJsonPath}.${process.pid}.tmp`;
+    fs.writeFileSync(tmpFile, JSON.stringify(rawProj, null, 2), 'utf8');
+    fs.renameSync(tmpFile, projectJsonPath);
+
+    const remainingUris = existingResources.map((r) => r.folderUri || '').filter(Boolean);
+    syncProjectWorkspaceUrisInDbs(this.paths, params.projectId, remainingUris);
+
+    // Only remove workspace bookmark if no other project still references this folder
+    const otherProjects = this.readProjects();
+    let stillUsedElsewhere = false;
+    for (const proj of otherProjects.values()) {
+      if (proj.workspacePaths.some((p) => path.resolve(p).toLowerCase() === normTarget.toLowerCase())) {
+        stillUsedElsewhere = true;
+        break;
+      }
+    }
+    if (!stillUsedElsewhere) {
+      this.removeWorkspaceBookmarks([normTarget]);
+    }
+
+    return this.buildProjectSummaryFromRaw(params.projectId, rawProj);
+  }
+
+  setPrimaryProjectFolder(params: { projectId: string; folderPath: string }): ProjectSummary {
+    const projectJsonPath = path.join(this.paths.projectsDir, `${params.projectId}.json`);
+    if (!fs.existsSync(projectJsonPath)) {
+      throw new Error(`Project config not found: ${projectJsonPath}`);
+    }
+    const rawProj = JSON.parse(fs.readFileSync(projectJsonPath, 'utf8')) as {
+      id?: string;
+      name?: string;
+      projectResources?: { resources?: Array<{ folderUri?: string }> };
+      sidecar?: unknown;
+      [key: string]: unknown;
+    };
+
+    const existingResources = Array.isArray(rawProj.projectResources?.resources)
+      ? [...rawProj.projectResources!.resources!]
+      : [];
+    const rawTarget = params.folderPath?.trim();
+    if (!rawTarget) {
+      throw new Error('Folder path is required to set the primary folder.');
+    }
+    const normTarget = path.resolve(rawTarget);
+    const matchIdx = this.findResourceIndexByPath(existingResources, normTarget);
+    if (matchIdx < 0) {
+      throw new Error(
+        `Folder "${normTarget}" is not attached to project "${rawProj.name || params.projectId}".`,
+      );
+    }
+
+    if (matchIdx > 0) {
+      const [chosen] = existingResources.splice(matchIdx, 1);
+      existingResources.unshift(chosen);
+      rawProj.projectResources = {
+        ...(rawProj.projectResources ?? {}),
+        resources: existingResources,
+      };
+      const tmpFile = `${projectJsonPath}.${process.pid}.tmp`;
+      fs.writeFileSync(tmpFile, JSON.stringify(rawProj, null, 2), 'utf8');
+      fs.renameSync(tmpFile, projectJsonPath);
+
+      const reorderedUris = existingResources.map((r) => r.folderUri || '').filter(Boolean);
+      syncProjectWorkspaceUrisInDbs(this.paths, params.projectId, reorderedUris);
+    }
+
+    return this.buildProjectSummaryFromRaw(params.projectId, rawProj);
+  }
+
   renameOrUpdateProject(params: {
     projectId: string;
     name?: string;
     folderPath?: string;
+    sourceFolderPath?: string;
     renameFolderOnDisk?: boolean;
     rebindPathOnly?: boolean;
   }): ProjectSummary {
@@ -1589,13 +1829,22 @@ export class ProjectsConversationsService {
       [key: string]: unknown;
     };
 
-    const oldUri = rawProj.projectResources?.resources?.[0]?.folderUri || '';
+    const existingResources = Array.isArray(rawProj.projectResources?.resources)
+      ? [...rawProj.projectResources!.resources!]
+      : [];
+    const targetIdx = this.findResourceIndexByPath(existingResources, params.sourceFolderPath);
+    if (params.sourceFolderPath?.trim() && targetIdx < 0) {
+      throw new Error(
+        `Source folder "${params.sourceFolderPath.trim()}" is not attached to project "${rawProj.name || params.projectId}".`,
+      );
+    }
+    const oldUri = targetIdx >= 0 ? existingResources[targetIdx]?.folderUri || '' : '';
     const oldPath = oldUri ? path.resolve(folderUriToPath(oldUri)) : '';
 
     if (
       params.projectId === 'outside-of-project' ||
       params.projectId === 'default-cli-project' ||
-      (rawProj.sidecar && !oldUri)
+      (rawProj.sidecar && existingResources.length === 0)
     ) {
       throw new Error(`Cannot rename or edit virtual/sidecar project "${params.projectId}".`);
     }
@@ -1622,6 +1871,15 @@ export class ProjectsConversationsService {
 
       const exactChanged = !oldPath || candidate !== oldPath;
       const caseOnly = Boolean(oldPath && candidate.toLowerCase() === oldPath.toLowerCase());
+
+      // Prevent colliding with another folder already attached to this project
+      const otherConflictIdx = existingResources.findIndex((r, idx) => {
+        if (idx === targetIdx || !r?.folderUri) return false;
+        return path.resolve(folderUriToPath(r.folderUri)).toLowerCase() === candidate.toLowerCase();
+      });
+      if (otherConflictIdx >= 0) {
+        throw new Error(`Folder "${candidate}" is already attached to this project.`);
+      }
 
       if (params.renameFolderOnDisk && oldPath && exactChanged) {
         if (!fs.existsSync(oldPath)) {
@@ -1691,14 +1949,19 @@ export class ProjectsConversationsService {
       if (exactChanged) {
         finalFolder = candidate;
         finalUri = pathToFolderUri(candidate);
-        if (rawProj.projectResources?.resources?.[0]) {
-          rawProj.projectResources.resources[0].folderUri = finalUri;
+        if (targetIdx >= 0 && existingResources[targetIdx]) {
+          existingResources[targetIdx] = { ...existingResources[targetIdx], folderUri: finalUri };
         } else {
-          rawProj.projectResources = { resources: [{ folderUri: finalUri }] };
+          existingResources.push({ folderUri: finalUri });
         }
+        rawProj.projectResources = {
+          ...(rawProj.projectResources ?? {}),
+          resources: existingResources,
+        };
 
-        // Sync workspace_uris, binary raw_summary protobuf, and per-conversation trajectory DBs
-        syncProjectWorkspaceUriInDbs(this.paths, params.projectId, finalUri);
+        const allUris = existingResources.map((r) => r.folderUri || '').filter(Boolean);
+        // Sync workspace_uris (preserving all folders), binary raw_summary protobuf, and per-conversation trajectory DBs
+        syncProjectWorkspaceUrisInDbs(this.paths, params.projectId, allUris);
         if (oldPath) {
           syncSidecarPathsForProject(this.paths, params.projectId, oldPath, finalFolder);
           const projConvIds = collectProjectConversationIds(this.paths, params.projectId);
@@ -1763,15 +2026,7 @@ export class ProjectsConversationsService {
     fs.writeFileSync(tmpFile, JSON.stringify(rawProj, null, 2), 'utf8');
     fs.renameSync(tmpFile, projectJsonPath);
 
-    return {
-      id: params.projectId,
-      name: String(rawProj.name || params.projectId),
-      workspacePaths: finalFolder ? [finalFolder] : [],
-      folderUris: finalUri ? [finalUri] : [],
-      conversationCount: 0,
-      totalBytes: 0,
-      isVirtual: !finalFolder,
-    };
+    return this.buildProjectSummaryFromRaw(params.projectId, rawProj);
   }
 
   private isDeletableGarbageStub(c: ConversationEntry): boolean {
@@ -1796,6 +2051,7 @@ export class ProjectsConversationsService {
     deletedFolderPath: string | null;
     skippedNonEmptyFolderPath: string | null;
     removedWorkspacePath: string | null;
+    removedWorkspacePaths: string[];
   } {
     const projectJsonPath = path.join(this.paths.projectsDir, `${projectId}.json`);
     if (!fs.existsSync(projectJsonPath)) {
@@ -1803,8 +2059,10 @@ export class ProjectsConversationsService {
     }
     const rawProj = JSON.parse(fs.readFileSync(projectJsonPath, 'utf8')) as RawProjectFile;
 
-    const firstUri = rawProj.projectResources?.resources?.[0]?.folderUri || '';
-    const workspacePath = firstUri ? path.resolve(folderUriToPath(firstUri)) : null;
+    const allWorkspacePaths = (rawProj.projectResources?.resources ?? [])
+      .map((r) => (r.folderUri ? path.resolve(folderUriToPath(r.folderUri)) : ''))
+      .filter(Boolean);
+    const workspacePath = allWorkspacePaths[0] ?? null;
 
     const isBuiltInId =
       projectId === 'outside-of-project' ||
@@ -1834,7 +2092,14 @@ export class ProjectsConversationsService {
     let deletedFolderPath: string | null = null;
     let skippedNonEmptyFolderPath: string | null = null;
     if (opts.folderDeleteMode !== 'none' && workspacePath) {
-      if (this.isProtectedRootPath(workspacePath)) {
+      if (allWorkspacePaths.length > 1) {
+        if (opts.folderDeleteMode === 'any_non_protected') {
+          throw new Error(
+            `Refusing to delete folders from disk for multi-folder project "${projName}" (${allWorkspacePaths.length} folders attached). Unlink extra folders first or uncheck disk deletion.`,
+          );
+        }
+        skippedNonEmptyFolderPath = workspacePath;
+      } else if (this.isProtectedRootPath(workspacePath)) {
         if (opts.folderDeleteMode === 'any_non_protected') {
           throw new Error(
             `Refusing to delete protected root folder from disk: ${workspacePath}. Project will not be removed.`,
@@ -1862,12 +2127,25 @@ export class ProjectsConversationsService {
       deletedFolderPath,
       skippedNonEmptyFolderPath,
       removedWorkspacePath: workspacePath,
+      removedWorkspacePaths: allWorkspacePaths,
     };
   }
 
   private removeWorkspaceBookmarks(workspacePaths: string[]): void {
     if (!this.state || workspacePaths.length === 0) return;
-    const removeSet = new Set(workspacePaths.map((p) => path.resolve(p).toLowerCase()));
+    // Preserve bookmarks still referenced by remaining registered projects
+    const stillUsed = new Set<string>();
+    for (const proj of this.readProjects().values()) {
+      for (const wp of proj.workspacePaths) {
+        stillUsed.add(path.resolve(wp).toLowerCase());
+      }
+    }
+    const removeSet = new Set(
+      workspacePaths
+        .map((p) => path.resolve(p).toLowerCase())
+        .filter((p) => !stillUsed.has(p)),
+    );
+    if (removeSet.size === 0) return;
     const cfg = this.state.getConfig();
     const filtered = cfg.workspaceBookmarks.filter(
       (b) => !removeSet.has(path.resolve(b).toLowerCase()),
@@ -1903,8 +2181,8 @@ export class ProjectsConversationsService {
     if (garbageIds.length > 0) {
       this.deleteLocalConversationData(garbageIds);
     }
-    if (res.removedWorkspacePath) {
-      this.removeWorkspaceBookmarks([res.removedWorkspacePath]);
+    if (res.removedWorkspacePaths.length > 0) {
+      this.removeWorkspaceBookmarks(res.removedWorkspacePaths);
     }
     return {
       deletedProjectId: res.deletedProjectId,
@@ -1965,8 +2243,8 @@ export class ProjectsConversationsService {
             folderPath: res.skippedNonEmptyFolderPath,
           });
         }
-        if (res.removedWorkspacePath) {
-          removedWorkspacePaths.push(res.removedWorkspacePath);
+        if (res.removedWorkspacePaths.length > 0) {
+          removedWorkspacePaths.push(...res.removedWorkspacePaths);
         }
       } catch (err) {
         errors.push({

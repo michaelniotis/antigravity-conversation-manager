@@ -590,6 +590,7 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
       inputSchema: {
         projectId: z.string(),
         targetFolderPath: z.string(),
+        sourceFolderPath: z.string().optional(),
         sourceMode: z.enum(['keep_source', 'delete_source', 'leave_junction']).optional(),
         newName: z.string().optional(),
       },
@@ -674,6 +675,7 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
       inputSchema: {
         projectId: z.string(),
         name: z.string().optional(),
+        sourceFolderPath: z.string().optional(),
         targetFolderPath: z.string().optional(),
         pathChangeMode: z.enum(['rename', 'migrate', 'rebind_only']).optional(),
         sourceMode: z.enum(['keep_source', 'delete_source', 'leave_junction']).optional(),
@@ -687,9 +689,17 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
       if (!currentProj) {
         throw new Error(`Project not found: ${args.projectId}`);
       }
-      const currentPath = currentProj.workspacePaths[0]
-        ? path.resolve(currentProj.workspacePaths[0])
-        : '';
+      const matchedSource = args.sourceFolderPath?.trim()
+        ? currentProj.workspacePaths.find(
+            (p) => path.resolve(p).toLowerCase() === path.resolve(args.sourceFolderPath!.trim()).toLowerCase(),
+          )
+        : currentProj.workspacePaths[0];
+      if (args.sourceFolderPath?.trim() && !matchedSource) {
+        throw new Error(
+          `Source folder "${args.sourceFolderPath.trim()}" is not attached to project "${currentProj.name}".`,
+        );
+      }
+      const currentPath = matchedSource ? path.resolve(matchedSource) : '';
       const targetPath = args.targetFolderPath?.trim()
         ? path.resolve(args.targetFolderPath.trim())
         : '';
@@ -704,6 +714,7 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
           const updated = projectsService.renameOrUpdateProject({
             projectId: args.projectId,
             name: args.name,
+            sourceFolderPath: matchedSource,
             folderPath: targetPath,
             renameFolderOnDisk: true,
           });
@@ -711,7 +722,7 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
             content: [
               {
                 type: 'text',
-                text: `Renamed project "${updated.name}" and workspace folder to ${updated.workspacePaths[0] || updated.id}.`,
+                text: `Renamed project "${updated.name}" and workspace folder to ${targetPath}.`,
               },
             ],
             structuredContent: {
@@ -727,6 +738,7 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
           // Fall back cleanly to verified cross-drive migration + source delete
           const migResult = await migratorService.migrateProjectFolder({
             projectId: args.projectId,
+            sourceFolderPath: matchedSource,
             targetFolderPath: targetPath,
             sourceMode: 'delete_source',
             newName: args.name,
@@ -750,6 +762,7 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
       if (caseInsensitiveChanged && requestedMode === 'migrate') {
         const migResult = await migratorService.migrateProjectFolder({
           projectId: args.projectId,
+          sourceFolderPath: matchedSource,
           targetFolderPath: targetPath,
           sourceMode: args.sourceMode ?? 'keep_source',
           newName: args.name,
@@ -772,6 +785,7 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
       const updated = projectsService.renameOrUpdateProject({
         projectId: args.projectId,
         name: args.name,
+        sourceFolderPath: matchedSource,
         folderPath: exactPathChanged ? targetPath : undefined,
         rebindPathOnly: exactPathChanged && requestedMode === 'rebind_only',
       });
@@ -1521,6 +1535,7 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
           'conversation',
         ]),
         targetId: z.string().optional(),
+        folderPath: z.string().optional(),
         maxDepth: z.number().int().min(1).max(6).optional(),
         hideHeavy: z.boolean().optional(),
       },
@@ -1530,16 +1545,70 @@ export function createStorageManagerServer(options: ServerOptions = {}) {
     },
     async (args) => {
       const tree = await folderTreeService.inspectTree(args);
+      const rootSuffix = tree.roots.length > 1 ? `, ${tree.roots.length} roots` : '';
       return {
         content: [
           {
             type: 'text',
-            text: `${tree.title} (${tree.totalItems} items, ${formatBytes(tree.totalBytes)})`,
+            text: `${tree.title} (${tree.totalItems} items, ${formatBytes(tree.totalBytes)}${rootSuffix})`,
           },
         ],
         structuredContent: {
           initialTab: 'trees',
           tree,
+        },
+      };
+    },
+  );
+
+  registerAppTool(
+    server,
+    'app_manage_project_folders',
+    {
+      title: 'Manage Project Folders (Add / Remove / Set Primary)',
+      description:
+        'App-only tool to attach additional folders, unlink secondary folders (without deleting disk files), or set the primary folder of an Antigravity project.',
+      inputSchema: {
+        action: z.enum(['add', 'remove', 'set_primary']),
+        projectId: z.string(),
+        folderPath: z.string(),
+        createFolderIfMissing: z.boolean().optional(),
+        makePrimary: z.boolean().optional(),
+      },
+      _meta: {
+        ui: { visibility: ['app'] },
+      },
+    },
+    async (args) => {
+      let updatedProject;
+      let summaryText: string;
+      if (args.action === 'add') {
+        updatedProject = projectsService.addProjectFolder({
+          projectId: args.projectId,
+          folderPath: args.folderPath,
+          createFolderIfMissing: args.createFolderIfMissing,
+          makePrimary: args.makePrimary,
+        });
+        summaryText = `Added folder "${args.folderPath}" to "${updatedProject.name}" (${updatedProject.workspacePaths.length} folder(s)).`;
+      } else if (args.action === 'remove') {
+        updatedProject = projectsService.removeProjectFolder({
+          projectId: args.projectId,
+          folderPath: args.folderPath,
+        });
+        summaryText = `Unlinked folder "${args.folderPath}" from "${updatedProject.name}" (${updatedProject.workspacePaths.length} remaining; disk files untouched).`;
+      } else {
+        updatedProject = projectsService.setPrimaryProjectFolder({
+          projectId: args.projectId,
+          folderPath: args.folderPath,
+        });
+        summaryText = `Set "${args.folderPath}" as primary folder for "${updatedProject.name}".`;
+      }
+      return {
+        content: [{ type: 'text', text: summaryText }],
+        structuredContent: {
+          ok: true,
+          action: args.action,
+          updatedProject,
         },
       };
     },

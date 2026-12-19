@@ -64,6 +64,7 @@ export const App: React.FC = () => {
     conversationId?: string;
     treeScopeKind?: FolderTreeScopeKind;
     treeTargetId?: string;
+    treeFolderPath?: string;
     scheduledSidecarId?: string;
   }>({});
   const [busy, setBusy] = useState(false);
@@ -466,6 +467,7 @@ export const App: React.FC = () => {
         conversationId?: string;
         treeScopeKind?: FolderTreeScopeKind;
         treeTargetId?: string;
+        treeFolderPath?: string;
         scheduledSidecarId?: string;
       },
     ) => {
@@ -828,6 +830,78 @@ export const App: React.FC = () => {
                 await refreshAll({ tab: 'projects' });
               }
             }}
+            onAddProjectFolder={async (params) => {
+              setBusy(true);
+              try {
+                const res = await callAppTool<{ updatedProject?: ProjectSummary }>(
+                  'app_manage_project_folders',
+                  {
+                    action: 'add',
+                    projectId: params.projectId,
+                    folderPath: params.folderPath,
+                    createFolderIfMissing: params.createFolderIfMissing,
+                    makePrimary: params.makePrimary,
+                  },
+                );
+                setNavFilter({ projectId: params.projectId });
+                setToast({
+                  kind: 'success',
+                  text: `Attached folder "${params.folderPath}" to "${res?.updatedProject?.name || params.projectId}" (${res?.updatedProject?.workspacePaths.length ?? ''} folder(s)).`,
+                });
+              } catch (err) {
+                setToast({ kind: 'danger', text: (err as Error).message });
+                throw err;
+              } finally {
+                await refreshAll({ tab: 'projects' });
+              }
+            }}
+            onRemoveProjectFolder={async (params) => {
+              setBusy(true);
+              try {
+                const res = await callAppTool<{ updatedProject?: ProjectSummary }>(
+                  'app_manage_project_folders',
+                  {
+                    action: 'remove',
+                    projectId: params.projectId,
+                    folderPath: params.folderPath,
+                  },
+                );
+                setNavFilter({ projectId: params.projectId });
+                setToast({
+                  kind: 'success',
+                  text: `Unlinked "${params.folderPath}" from "${res?.updatedProject?.name || params.projectId}" (disk files untouched).`,
+                });
+              } catch (err) {
+                setToast({ kind: 'danger', text: (err as Error).message });
+                throw err;
+              } finally {
+                await refreshAll({ tab: 'projects' });
+              }
+            }}
+            onSetPrimaryProjectFolder={async (params) => {
+              setBusy(true);
+              try {
+                const res = await callAppTool<{ updatedProject?: ProjectSummary }>(
+                  'app_manage_project_folders',
+                  {
+                    action: 'set_primary',
+                    projectId: params.projectId,
+                    folderPath: params.folderPath,
+                  },
+                );
+                setNavFilter({ projectId: params.projectId });
+                setToast({
+                  kind: 'success',
+                  text: `Set "${params.folderPath}" as primary folder for "${res?.updatedProject?.name || params.projectId}".`,
+                });
+              } catch (err) {
+                setToast({ kind: 'danger', text: (err as Error).message });
+              } finally {
+                await refreshAll({ tab: 'projects' });
+              }
+            }}
+            workspaceBookmarks={payload.overview.config.workspaceBookmarks}
+            onNotify={(kind, text) => setToast({ kind, text })}
             onDeleteProject={async (params) => {
               setBusy(true);
               try {
@@ -1165,8 +1239,12 @@ export const App: React.FC = () => {
               handleNavigate('artifacts', { conversationId, projectId });
               void loadScopedArtifacts({ conversationId, projectId });
             }}
-            onJumpToTree={(scopeKind, targetId) =>
-              handleNavigate('trees', { treeScopeKind: scopeKind, treeTargetId: targetId })
+            onJumpToTree={(scopeKind, targetId, folderPath) =>
+              handleNavigate('trees', {
+                treeScopeKind: scopeKind,
+                treeTargetId: targetId,
+                treeFolderPath: folderPath,
+              })
             }
             onJumpToScheduled={(sidecarId) =>
               handleNavigate('scheduled', { scheduledSidecarId: sidecarId })
@@ -1427,6 +1505,7 @@ export const App: React.FC = () => {
             busy={busy}
             initialScopeKind={navFilter.treeScopeKind}
             initialTargetId={navFilter.treeTargetId}
+            initialFolderPath={navFilter.treeFolderPath}
             onInspectTree={async (params) => {
               const res = await callAppTool<{ tree?: FolderTreeResult }>(
                 'inspect_folder_tree',

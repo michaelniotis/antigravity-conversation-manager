@@ -29,6 +29,7 @@ import { FolderTreeService, formatAsciiFolderTree } from '../src/server/services
 import { ScheduledTasksService, buildScheduleArgs, parseScheduleArgs } from '../src/server/services/scheduledTasks.js';
 import { TokenMetricsService, parseLiteLlmPricingCatalog } from '../src/server/services/tokenMetrics.js';
 import { ProjectArtifactsService } from '../src/server/services/projectArtifacts.js';
+import { LlmExporterService } from '../src/server/services/llmExporter.js';
 import { AMIGA_TRACKS } from '../src/app/assets/tracks.js';
 import { DROP_THE_PANIC_MOD_BASE64 } from '../src/app/assets/dropThePanicTrack.js';
 import { IMPLODER_XM_BASE64 } from '../src/app/assets/imploderTrack.js';
@@ -2377,5 +2378,180 @@ describe('LinkRewriterService & recursive protobuf path rewriter (v1.2.1)', () =
     });
     expect(rerun.dbsPatched).toBe(0);
     expect(rerun.blobsUpdated).toBe(0);
+  });
+});
+
+describe('Multi-Folder Project Support & Management (v1.5.1)', () => {
+  it('supports add, unlink (non-destructive), setPrimary, secondary rename/migrate, multi-root FolderTree, multi-folder Backup, and LLM Export rules across all folders', async () => {
+    const env = createFixtureEnv();
+    const svc = new ProjectsConversationsService(env.paths, env.state);
+    const migrator = new ProjectMigratorService(env.paths, env.state, svc);
+    const backupSvc = new BackupManagerService(env.paths, env.state, svc);
+    const treeSvc = new FolderTreeService(env.paths, env.state, svc);
+    const llmSvc = new LlmExporterService(svc);
+
+    // Create primary + secondary folders with distinct rules & files
+    const folderA = path.join(env.root, 'Projects', 'MultiPrimary');
+    const folderB = path.join(env.root, 'ExtraDrive', 'test2');
+    const folderC = path.join(env.root, 'ExtraDrive', 'third-auto-created');
+    fs.mkdirSync(path.join(folderA, '.agents', 'rules'), { recursive: true });
+    fs.mkdirSync(path.join(folderB, '.agents', 'rules'), { recursive: true });
+    fs.writeFileSync(path.join(folderA, 'primary.txt'), 'hello primary', 'utf8');
+    fs.writeFileSync(path.join(folderA, '.agents', 'rules', 'alpha.md'), '# Rule Alpha\nPrimary rule.', 'utf8');
+    fs.writeFileSync(path.join(folderB, 'secondary.txt'), 'hello secondary', 'utf8');
+    fs.writeFileSync(path.join(folderB, '.agents', 'rules', 'beta.md'), '# Rule Beta\nSecondary rule.', 'utf8');
+
+    const proj = svc.createProject({ name: 'Various', folderPath: folderA });
+    // Rebind fixture conversation to this project so SQLite workspace_uris sync is verified
+    await svc.moveConversationToProject({
+      conversationId: env.convId,
+      targetProjectId: proj.id,
+      mode: 'rebind_sqlite',
+    });
+
+    // 1. Add secondary folder (existing) and verify duplicate rejection
+    const afterAddB = svc.addProjectFolder({ projectId: proj.id, folderPath: folderB });
+    expect(afterAddB.workspacePaths).toHaveLength(2);
+    expect(afterAddB.workspacePaths.map((p) => path.resolve(p).toLowerCase())).toEqual([
+      path.resolve(folderA).toLowerCase(),
+      path.resolve(folderB).toLowerCase(),
+    ]);
+    expect(() => svc.addProjectFolder({ projectId: proj.id, folderPath: folderB })).toThrow(
+      /already attached/i,
+    );
+
+    // Verify SQLite workspace_uris holds BOTH URIs
+    const readConvWorkspaceUris = (): string[] => {
+      const ro = new DatabaseSync(env.paths.summariesDb, { readOnly: true });
+      const row = ro
+        .prepare('SELECT workspace_uris FROM conversation_summaries WHERE conversation_id = ?')
+        .get(env.convId) as { workspace_uris: string };
+      ro.close();
+      return JSON.parse(row.workspace_uris) as string[];
+    };
+    expect(readConvWorkspaceUris()).toHaveLength(2);
+
+    // 2. FolderTreeService returns BOTH folders as roots, and filters when folderPath is specified
+    const multiTree = await treeSvc.inspectTree({ scopeKind: 'workspace', targetId: proj.id });
+    expect(multiTree.roots).toHaveLength(2);
+    expect(multiTree.subtitle).toContain('2 folders:');
+    const singleTree = await treeSvc.inspectTree({
+      scopeKind: 'workspace',
+      targetId: proj.id,
+      folderPath: folderB,
+    });
+    expect(singleTree.roots).toHaveLength(1);
+    expect(path.resolve(singleTree.roots[0].fullPath).toLowerCase()).toBe(
+      path.resolve(folderB).toLowerCase(),
+    );
+
+    // 3. LlmExporterService collects rules across ALL folders in project mode
+    const exportDir = path.join(env.root, 'llm-export-out');
+    const expRes = await llmSvc.exportForLlm({
+      sourceKind: 'project',
+      targetId: proj.id,
+      format: 'single_markdown',
+      outputPackage: 'folder',
+      outputDir: exportDir,
+      includeProjectRules: true,
+      dryRun: false,
+    });
+    expect(expRes.primaryFilePath).toBeTruthy();
+    const exportedMd = fs.readFileSync(expRes.primaryFilePath!, 'utf8');
+    expect(exportedMd).toContain('Primary rule.');
+    expect(exportedMd).toContain('Secondary rule.');
+    expect(exportedMd).toContain('Project Folders (2)');
+
+    // 4. BackupManagerService archives BOTH folders under workspaces/
+    const bakRec = await backupSvc.backupProject({
+      projectId: proj.id,
+      format: 'zip',
+      includeWorkspace: true,
+      excludeHeavyBuildDirs: true,
+    });
+    const tarList = execFileSync('tar', ['-t', '-f', bakRec.archivePath], { encoding: 'utf8' });
+    expect(tarList).toContain('workspaces/');
+    expect(tarList).toContain('primary.txt');
+    expect(tarList).toContain('secondary.txt');
+
+    // 5. Rename secondary folder in-place while preserving primary folder
+    const folderBRenamed = path.join(env.root, 'ExtraDrive', 'test2-renamed');
+    const afterRenameB = svc.renameOrUpdateProject({
+      projectId: proj.id,
+      sourceFolderPath: folderB,
+      folderPath: folderBRenamed,
+      renameFolderOnDisk: true,
+    });
+    expect(afterRenameB.workspacePaths).toHaveLength(2);
+    expect(path.resolve(afterRenameB.workspacePaths[0]).toLowerCase()).toBe(
+      path.resolve(folderA).toLowerCase(),
+    );
+    expect(path.resolve(afterRenameB.workspacePaths[1]).toLowerCase()).toBe(
+      path.resolve(folderBRenamed).toLowerCase(),
+    );
+    expect(fs.existsSync(path.join(folderBRenamed, 'secondary.txt'))).toBe(true);
+    expect(readConvWorkspaceUris()).toHaveLength(2);
+
+    // 6. Migrate secondary folder to a new destination while preserving primary folder
+    const folderBMigrated = path.join(env.root, 'MigratedDrive', 'test2-migrated');
+    const migRes = await migrator.migrateProjectFolder({
+      projectId: proj.id,
+      sourceFolderPath: folderBRenamed,
+      targetFolderPath: folderBMigrated,
+      sourceMode: 'keep_source',
+    });
+    expect(path.resolve(migRes.sourcePath).toLowerCase()).toBe(
+      path.resolve(folderBRenamed).toLowerCase(),
+    );
+    expect(fs.existsSync(path.join(folderBMigrated, 'secondary.txt'))).toBe(true);
+    const afterMig = svc.readProjects().get(proj.id)!;
+    expect(afterMig.workspacePaths).toHaveLength(2);
+    expect(path.resolve(afterMig.workspacePaths[0]).toLowerCase()).toBe(
+      path.resolve(folderA).toLowerCase(),
+    );
+    expect(path.resolve(afterMig.workspacePaths[1]).toLowerCase()).toBe(
+      path.resolve(folderBMigrated).toLowerCase(),
+    );
+
+    // 7. Add third folder with createFolderIfMissing + makePrimary, then setPrimary back to folderA
+    const afterAddC = svc.addProjectFolder({
+      projectId: proj.id,
+      folderPath: folderC,
+      createFolderIfMissing: true,
+      makePrimary: true,
+    });
+    expect(fs.existsSync(folderC)).toBe(true);
+    expect(afterAddC.workspacePaths).toHaveLength(3);
+    expect(path.resolve(afterAddC.workspacePaths[0]).toLowerCase()).toBe(
+      path.resolve(folderC).toLowerCase(),
+    );
+
+    const afterPromoteA = svc.setPrimaryProjectFolder({ projectId: proj.id, folderPath: folderA });
+    expect(path.resolve(afterPromoteA.workspacePaths[0]).toLowerCase()).toBe(
+      path.resolve(folderA).toLowerCase(),
+    );
+
+    // 8. Unlink secondary folders without deleting disk files; guard last remaining folder
+    const afterUnlinkC = svc.removeProjectFolder({ projectId: proj.id, folderPath: folderC });
+    expect(afterUnlinkC.workspacePaths).toHaveLength(2);
+    expect(fs.existsSync(folderC)).toBe(true);
+
+    // Safety: deleting an empty multi-folder project with deleteFolderFromDisk=true must refuse
+    const emptyMultiProj = svc.createProject({ name: 'EmptyMulti', folderPath: folderC });
+    svc.addProjectFolder({ projectId: emptyMultiProj.id, folderPath: folderBMigrated });
+    await expect(
+      svc.deleteProject({ projectId: emptyMultiProj.id, deleteFolderFromDisk: true }),
+    ).rejects.toThrow(/multi-folder/i);
+
+    // Unlink down to 1 folder, then removing the last folder must throw
+    const afterUnlinkB = svc.removeProjectFolder({
+      projectId: proj.id,
+      folderPath: folderBMigrated,
+    });
+    expect(afterUnlinkB.workspacePaths).toHaveLength(1);
+    expect(fs.existsSync(path.join(folderBMigrated, 'secondary.txt'))).toBe(true);
+    expect(() => svc.removeProjectFolder({ projectId: proj.id, folderPath: folderA })).toThrow(
+      /last remaining folder/i,
+    );
   });
 });

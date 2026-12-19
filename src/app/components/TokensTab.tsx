@@ -281,11 +281,25 @@ export const TokensTab: React.FC<TokensTabProps> = ({
               }}
             >
               <option value="">Global Scope Only (~/.gemini + ~/.agents)</option>
-              {realWorkspaces.map((p) => (
-                <option key={p.id} value={p.workspacePaths[0]}>
-                  Global + {p.name}
-                </option>
-              ))}
+              {realWorkspaces.flatMap((p) => {
+                if (p.workspacePaths.length <= 1) {
+                  return [
+                    <option key={p.id} value={p.workspacePaths[0]}>
+                      Global + {p.name}
+                    </option>,
+                  ];
+                }
+                return p.workspacePaths.map((wp, idx) => {
+                  const segs = wp.replace(/[\\/]+$/, '').split(/[\\/]/);
+                  const folderName = segs[segs.length - 1] || wp;
+                  return (
+                    <option key={`${p.id}:${wp}`} value={wp}>
+                      Global + {p.name} — {folderName}
+                      {idx === 0 ? ' (Primary)' : ''}
+                    </option>
+                  );
+                });
+              })}
             </select>
             <button
               type="button"

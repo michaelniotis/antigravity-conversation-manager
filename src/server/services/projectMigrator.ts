@@ -8,7 +8,7 @@ import {
   isPathInside,
   pathToFolderUri,
 } from '../paths.js';
-import { patchConversationStepBlobs, syncProjectWorkspaceUriInDbs } from '../protoPatch.js';
+import { patchConversationStepBlobs, syncProjectWorkspaceUrisInDbs } from '../protoPatch.js';
 import type { PluginStateStore } from '../state.js';
 import { rewriteBrainMarkdownLinks } from './brainArtifacts.js';
 import type { ProjectsConversationsService } from './projectsConversations.js';
@@ -101,6 +101,7 @@ export class ProjectMigratorService {
   async migrateProjectFolder(params: {
     projectId: string;
     targetFolderPath: string;
+    sourceFolderPath?: string;
     sourceMode?: MigrateSourceMode;
     newName?: string;
   }): Promise<MigrationResult> {
@@ -117,13 +118,39 @@ export class ProjectMigratorService {
       [key: string]: unknown;
     };
 
-    const firstUri = rawProj.projectResources?.resources?.[0]?.folderUri;
-    if (!firstUri) {
+    const existingResources = Array.isArray(rawProj.projectResources?.resources)
+      ? [...rawProj.projectResources!.resources!]
+      : [];
+    let targetIdx = 0;
+    if (params.sourceFolderPath?.trim()) {
+      const normSource = path.resolve(params.sourceFolderPath.trim()).toLowerCase();
+      targetIdx = existingResources.findIndex(
+        (r) => r?.folderUri && path.resolve(folderUriToPath(r.folderUri)).toLowerCase() === normSource,
+      );
+      if (targetIdx < 0) {
+        throw new Error(
+          `Source folder "${params.sourceFolderPath.trim()}" is not attached to project "${rawProj.name || params.projectId}".`,
+        );
+      }
+    }
+
+    const selectedUri = existingResources[targetIdx]?.folderUri;
+    if (!selectedUri) {
       throw new Error(`Project "${rawProj.name || params.projectId}" has no folderUri to migrate.`);
     }
 
-    const sourceResolved = path.resolve(folderUriToPath(firstUri));
+    const sourceResolved = path.resolve(folderUriToPath(selectedUri));
     const targetResolved = path.resolve(params.targetFolderPath.trim());
+
+    const otherConflict = existingResources.some(
+      (r, idx) =>
+        idx !== targetIdx &&
+        r?.folderUri &&
+        path.resolve(folderUriToPath(r.folderUri)).toLowerCase() === targetResolved.toLowerCase(),
+    );
+    if (otherConflict) {
+      throw new Error(`Target folder is already attached to this project: ${targetResolved}`);
+    }
 
     if (!fs.existsSync(sourceResolved)) {
       throw new Error(`Source project folder does not exist: ${sourceResolved}`);
@@ -280,22 +307,27 @@ export class ProjectMigratorService {
       }
     }
 
-    // Atomically update ~/.gemini/config/projects/<id>.json
+    // Atomically update ~/.gemini/config/projects/<id>.json (preserving all other folders)
     const newFolderUri = pathToFolderUri(targetResolved);
     if (params.newName?.trim()) {
       rawProj.name = params.newName.trim();
     }
-    if (rawProj.projectResources?.resources?.[0]) {
-      rawProj.projectResources.resources[0].folderUri = newFolderUri;
+    if (existingResources[targetIdx]) {
+      existingResources[targetIdx] = { ...existingResources[targetIdx], folderUri: newFolderUri };
     } else {
-      rawProj.projectResources = { resources: [{ folderUri: newFolderUri }] };
+      existingResources.push({ folderUri: newFolderUri });
     }
+    rawProj.projectResources = {
+      ...(rawProj.projectResources ?? {}),
+      resources: existingResources,
+    };
     const tmpJson = `${projectJsonPath}.${process.pid}.tmp`;
     fs.writeFileSync(tmpJson, JSON.stringify(rawProj, null, 2), 'utf8');
     fs.renameSync(tmpJson, projectJsonPath);
 
-    // Sync workspace_uris, raw_summary protobuf & trajectory_metadata_blob (with rotated .bak first)
-    syncProjectWorkspaceUriInDbs(this.paths, params.projectId, newFolderUri);
+    // Sync workspace_uris (all folders), raw_summary protobuf & trajectory_metadata_blob (with rotated .bak first)
+    const allFolderUris = existingResources.map((r) => r.folderUri || '').filter(Boolean);
+    syncProjectWorkspaceUrisInDbs(this.paths, params.projectId, allFolderUris);
     syncSidecarPathsForProject(this.paths, params.projectId, sourceResolved, targetResolved);
     const convIds = conversations.map((c) => c.id);
     if (convIds.length > 0) {

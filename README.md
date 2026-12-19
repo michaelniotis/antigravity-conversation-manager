@@ -5,7 +5,7 @@
 An MCP App plugin for **Google Antigravity** to inspect, organize, migrate, back up, and clean Antigravity projects, conversations, transcripts, skill junctions, and heavy workspace artifacts — with an interactive webview UI inside Antigravity and structured tools for the agent.
 
 > **Repository:** <https://github.com/michaelniotis/antigravity-conversation-manager>  
-> **Latest Release:** [`v1.5.0`](https://github.com/michaelniotis/antigravity-conversation-manager/releases/tag/v1.5.0) &bull; [**Download `conversation-manager-bundle.zip`**](https://github.com/michaelniotis/antigravity-conversation-manager/releases/download/v1.5.0/conversation-manager-bundle.zip)  
+> **Latest Release:** [`v1.5.1`](https://github.com/michaelniotis/antigravity-conversation-manager/releases/tag/v1.5.1) &bull; [**Download `conversation-manager-bundle.zip`**](https://github.com/michaelniotis/antigravity-conversation-manager/releases/download/v1.5.1/conversation-manager-bundle.zip)  
 > **Author:** [Michael Niotis](https://github.com/michaelniotis) &bull; **License:** [GNU GPLv3](LICENSE)
 
 ---
@@ -18,6 +18,7 @@ An MCP App plugin for **Google Antigravity** to inspect, organize, migrate, back
   - Scans Antigravity directories under `~/.gemini` (`brain/`, `recordings/`, `conversations/`, `annotations/`, `antigravity-cli/`, custom tracked directories) and host drives to identify storage hogs and largest conversations.
 - **Project & Conversation Management (Multi-DB SQLite + Binary Protobuf)**
   - Lists and merges GUI (`antigravity`), CLI (`antigravity-cli`), unregistered workspace folders, and orphan `brain/` directories.
+  - **Multi-Folder Project Support (`v1.5.1`)**: Displays all folders configured per Antigravity project (`projectResources.resources[]`) with `+N` sidebar indicators, inline **+ Add Folder** / **Unlink (`×`)** (non-destructive) / **Set Primary** management, per-folder rename & migration pickers, multi-root **Folder Trees**, all-folder **Backup Project** (`workspaces/`), and all-folder rule/skill collection in **Export for LLM**.
   - Losslessly moves or rebinds conversations across projects (including from `Outside of Project`) by updating `project_id`, `workspace_uris`, binary `raw_summary` blobs across both GUI and CLI `conversation_summaries.db`, and per-conversation `trajectory_metadata_blob` inside `conversations/<uuid>.db` with transactional WAL checkpoints (`PRAGMA wal_checkpoint(TRUNCATE)`) and rotated `.bak-*` backups.
   - Supports **Fork as New Chat**, batch/bulk moves, bulk deletions with confirmation phrases (`DELETE <N>`), title/tag editing, pinning, archiving, and opening live Antigravity sidebar actions when available.
 - **Clean Garbage Engine (`clean_garbage`)**
@@ -71,7 +72,7 @@ An MCP App plugin for **Google Antigravity** to inspect, organize, migrate, back
 ### Option A: Quick Install from GitHub Release (No Build Required)
 
 1. Verify **Node.js `22.5+`** is installed on your machine and available on `PATH` (required for built-in `node:sqlite`).
-2. Download **`conversation-manager-bundle.zip`** directly from the [Latest Release (`v1.5.0`)](https://github.com/michaelniotis/antigravity-conversation-manager/releases/download/v1.5.0/conversation-manager-bundle.zip) (or the [v1.5.0 Release page](https://github.com/michaelniotis/antigravity-conversation-manager/releases/tag/v1.5.0)).
+2. Download **`conversation-manager-bundle.zip`** directly from the [Latest Release (`v1.5.1`)](https://github.com/michaelniotis/antigravity-conversation-manager/releases/download/v1.5.1/conversation-manager-bundle.zip) (or the [v1.5.1 Release page](https://github.com/michaelniotis/antigravity-conversation-manager/releases/tag/v1.5.1)).
    - The portable zip contains just **4 self-contained files** (`plugin.json`, `mcp_config.json`, `server.mjs` with all dependencies & gzipped UI embedded, and `assets/logo.svg`). No `npm install` or `node_modules` is required.
 3. Extract directly into your Antigravity global plugins directory (`plugin.json` must sit directly inside `conversation-manager/`, not nested in an extra folder):
 

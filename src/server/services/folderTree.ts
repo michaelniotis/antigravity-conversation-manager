@@ -377,6 +377,7 @@ export class FolderTreeService {
   async inspectTree(params: {
     scopeKind: FolderTreeScopeKind;
     targetId?: string;
+    folderPath?: string;
     maxDepth?: number;
     hideHeavy?: boolean;
   }): Promise<FolderTreeResult> {
@@ -441,20 +442,56 @@ export class FolderTreeService {
     if (params.scopeKind === 'workspace') {
       const projectsMap = this.projectsService.readProjects();
       const proj = params.targetId ? projectsMap.get(params.targetId) : undefined;
-      const targetPath = proj?.workspacePaths[0] || params.targetId || config.projectsRoot;
-      const root = this.buildNode(targetPath, {
-        depth: 0,
-        maxDepth,
-        hideHeavy,
-        displayName: proj ? `${proj.name} (${path.basename(targetPath) || targetPath})` : targetPath,
+      const requestedFolder = params.folderPath?.trim()
+        ? path.resolve(params.folderPath.trim())
+        : null;
+
+      let targetPaths: string[];
+      if (proj && proj.workspacePaths.length > 0) {
+        if (requestedFolder) {
+          const matched = proj.workspacePaths.find(
+            (p) => path.resolve(p).toLowerCase() === requestedFolder.toLowerCase(),
+          );
+          targetPaths = matched ? [matched] : proj.workspacePaths;
+        } else {
+          targetPaths = proj.workspacePaths;
+        }
+      } else {
+        targetPaths = [requestedFolder || params.targetId || config.projectsRoot];
+      }
+
+      const roots: FolderTreeNode[] = targetPaths.map((tp, idx) => {
+        const baseLabel = path.basename(tp) || tp;
+        const primaryTag = targetPaths.length > 1 && idx === 0 ? ' [Primary]' : '';
+        const displayName = proj
+          ? targetPaths.length > 1
+            ? `${baseLabel}${primaryTag} (${tp})`
+            : `${proj.name} (${baseLabel})`
+          : tp;
+        return this.buildNode(tp, {
+          depth: 0,
+          maxDepth,
+          hideHeavy,
+          displayName,
+        });
       });
+
+      const totalBytes = roots.reduce((s, r) => s + r.bytes, 0);
+      const totalItems = roots.reduce((s, r) => s + r.itemCount, 0);
+      const subtitle =
+        targetPaths.length > 1
+          ? `${targetPaths.length} folders: ${targetPaths.join(' · ')}`
+          : targetPaths[0];
+
       return {
         scopeKind: 'workspace',
-        title: proj ? `Workspace Tree: ${proj.name}` : `Workspace Tree: ${path.basename(targetPath)}`,
-        subtitle: targetPath,
-        roots: [root],
-        totalBytes: root.bytes,
-        totalItems: root.itemCount,
+        title: proj
+          ? `Workspace Tree: ${proj.name}`
+          : `Workspace Tree: ${path.basename(targetPaths[0]) || targetPaths[0]}`,
+        subtitle,
+        roots,
+        totalBytes,
+        totalItems,
         maxDepth,
       };
     }

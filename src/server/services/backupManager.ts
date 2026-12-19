@@ -283,10 +283,29 @@ export class BackupManagerService {
         );
       }
 
-      if (includeWorkspace && project.workspacePaths[0] && fs.existsSync(project.workspacePaths[0])) {
-        itemCount += copyDirClean(project.workspacePaths[0], path.join(staging, 'workspace'), {
-          excludeNames: excludeHeavy ? HEAVY_BUILD_DIRS : undefined,
-        });
+      if (includeWorkspace && project.workspacePaths.length > 0) {
+        const existingWorkspaces = project.workspacePaths.filter((wp) => fs.existsSync(wp));
+        if (existingWorkspaces.length === 1 && project.workspacePaths.length === 1) {
+          itemCount += copyDirClean(existingWorkspaces[0], path.join(staging, 'workspace'), {
+            excludeNames: excludeHeavy ? HEAVY_BUILD_DIRS : undefined,
+          });
+        } else if (existingWorkspaces.length > 0) {
+          const usedDirNames = new Set<string>();
+          for (let i = 0; i < existingWorkspaces.length; i += 1) {
+            const wp = existingWorkspaces[i];
+            const baseSlug = slugifyProjectName(path.basename(wp) || `folder_${i + 1}`).slice(0, 40);
+            let folderKey = `${String(i + 1).padStart(2, '0')}_${baseSlug}`;
+            let suffix = 2;
+            while (usedDirNames.has(folderKey.toLowerCase())) {
+              folderKey = `${String(i + 1).padStart(2, '0')}_${baseSlug}_${suffix}`;
+              suffix += 1;
+            }
+            usedDirNames.add(folderKey.toLowerCase());
+            itemCount += copyDirClean(wp, path.join(staging, 'workspaces', folderKey), {
+              excludeNames: excludeHeavy ? HEAVY_BUILD_DIRS : undefined,
+            });
+          }
+        }
       }
 
       fs.writeFileSync(
@@ -296,6 +315,7 @@ export class BackupManagerService {
             kind: 'project',
             projectId: project.id,
             projectName: project.name,
+            workspacePaths: project.workspacePaths,
             conversationCount: projConversations.length,
             includeWorkspace,
             excludeHeavyBuildDirs: excludeHeavy,

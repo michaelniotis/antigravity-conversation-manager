@@ -73,6 +73,7 @@ interface NormalizedExportBundle {
   projectId: string | null;
   projectName: string;
   workspacePath: string | null;
+  workspacePaths?: string[];
   conversations: NormalizedConversation[];
   rules: NormalizedContextDoc[];
   skills: NormalizedContextDoc[];
@@ -549,6 +550,11 @@ function buildGenericHandoffHeader(
     '',
     '## Export Summary',
     `- **Project**: ${bundle.projectName}`,
+    ...(bundle.workspacePaths && bundle.workspacePaths.length > 1
+      ? [`- **Project Folders (${bundle.workspacePaths.length})**: ${bundle.workspacePaths.map((p) => `\`${p}\``).join(', ')}`]
+      : bundle.workspacePath
+        ? [`- **Workspace Folder**: \`${bundle.workspacePath}\``]
+        : []),
     `- **Exported At**: ${exportedAtIso}`,
     `- **Conversations**: ${bundle.conversations.length}`,
     `- **Total Turns**: ${totals.turns}`,
@@ -685,22 +691,30 @@ export class LlmExporterService {
       if (!targetId) {
         throw new Error('targetId (conversation ID) is required when sourceKind is "conversation".');
       }
-      const { conversations } = await this.projectsService.listProjectsAndConversations({
+      const { projects, conversations } = await this.projectsService.listProjectsAndConversations({
         includeArchived: true,
       });
       const conv = findPreferredConversation(conversations, targetId);
       if (!conv) {
         throw new Error(`Conversation not found: ${targetId}`);
       }
+      const parentProject = projects.find((p) => p.id === conv.projectId);
+      const convWorkspaces =
+        parentProject && parentProject.workspacePaths.length > 0
+          ? parentProject.workspacePaths
+          : conv.workspacePath
+            ? [conv.workspacePath]
+            : [];
       const rulesBundle = includeProjectRules
-        ? collectProjectRulesAndSkills(conv.workspacePath)
+        ? collectProjectRulesAndSkills(convWorkspaces)
         : { rules: [], skills: [], workflows: [] };
       return {
         bundleTitle: conv.title,
         bundleSlug: safeSlug(conv.title, 48),
         projectId: conv.projectId,
         projectName: conv.projectName,
-        workspacePath: conv.workspacePath,
+        workspacePath: convWorkspaces[0] ?? conv.workspacePath,
+        workspacePaths: convWorkspaces,
         conversations: [buildNormConv(conv)],
         ...rulesBundle,
         warnings,
@@ -794,9 +808,10 @@ export class LlmExporterService {
       }
       const projConvs = Array.from(projConvsById.values());
 
-      const wsPath = proj.workspacePaths[0] ?? null;
+      const allWsPaths = proj.workspacePaths;
+      const wsPath = allWsPaths[0] ?? null;
       const rulesBundle = includeProjectRules
-        ? collectProjectRulesAndSkills(wsPath)
+        ? collectProjectRulesAndSkills(allWsPaths)
         : { rules: [], skills: [], workflows: [] };
 
       if (projConvs.length === 0) {
@@ -811,6 +826,7 @@ export class LlmExporterService {
         projectId: proj.id,
         projectName: proj.name,
         workspacePath: wsPath,
+        workspacePaths: allWsPaths,
         conversations: projConvs.map((c) => buildNormConv(c)),
         ...rulesBundle,
         warnings,
@@ -1166,6 +1182,9 @@ export class LlmExporterService {
           project: {
             id: bundle.projectId,
             name: bundle.projectName,
+            ...(bundle.workspacePaths && bundle.workspacePaths.length > 0
+              ? { workspacePaths: bundle.workspacePaths }
+              : {}),
           },
           handoffInstructions: handoffText,
           summary: {

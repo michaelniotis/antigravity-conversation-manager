@@ -33,9 +33,11 @@ interface FolderTreesTabProps {
   busy: boolean;
   initialScopeKind?: FolderTreeScopeKind;
   initialTargetId?: string;
+  initialFolderPath?: string;
   onInspectTree: (params: {
     scopeKind: FolderTreeScopeKind;
     targetId?: string;
+    folderPath?: string;
     maxDepth?: number;
     hideHeavy?: boolean;
   }) => Promise<FolderTreeResult>;
@@ -117,6 +119,7 @@ export const FolderTreesTab: React.FC<FolderTreesTabProps> = ({
   busy,
   initialScopeKind,
   initialTargetId,
+  initialFolderPath,
   onInspectTree,
   onOpenFile,
   onNotify,
@@ -125,6 +128,7 @@ export const FolderTreesTab: React.FC<FolderTreesTabProps> = ({
     initialScopeKind ?? 'global_gemini',
   );
   const [targetId, setTargetId] = useState<string>(initialTargetId ?? '');
+  const [selectedFolderPath, setSelectedFolderPath] = useState<string>(initialFolderPath ?? '');
   const [maxDepth, setMaxDepth] = useState<number>(4);
   const [hideHeavy, setHideHeavy] = useState<boolean>(true);
   const [treeFilter, setTreeFilter] = useState<string>('');
@@ -151,24 +155,35 @@ export const FolderTreesTab: React.FC<FolderTreesTabProps> = ({
       .slice(0, 60);
   }, [conversations, convSearch]);
 
+  const selectedWorkspaceProject = useMemo(
+    () =>
+      scopeKind === 'workspace' && targetId
+        ? realWorkspaces.find((p) => p.id === targetId) ?? null
+        : null,
+    [scopeKind, targetId, realWorkspaces],
+  );
+
   useEffect(() => {
     if (initialScopeKind) {
       setScopeKind(initialScopeKind);
       setTargetId(initialTargetId ?? '');
+      setSelectedFolderPath(initialFolderPath ?? '');
     }
-  }, [initialScopeKind, initialTargetId]);
+  }, [initialScopeKind, initialTargetId, initialFolderPath]);
 
   const loadTree = async (
     nextScope = scopeKind,
     nextTarget = targetId,
     nextDepth = maxDepth,
     nextHideHeavy = hideHeavy,
+    nextFolderPath = selectedFolderPath,
   ) => {
     setLoading(true);
     try {
       const res = await onInspectTree({
         scopeKind: nextScope,
         targetId: nextTarget || undefined,
+        folderPath: nextScope === 'workspace' && nextFolderPath ? nextFolderPath : undefined,
         maxDepth: nextDepth,
         hideHeavy: nextHideHeavy,
       });
@@ -182,9 +197,9 @@ export const FolderTreesTab: React.FC<FolderTreesTabProps> = ({
   };
 
   useEffect(() => {
-    void loadTree(scopeKind, targetId, maxDepth, hideHeavy);
+    void loadTree(scopeKind, targetId, maxDepth, hideHeavy, selectedFolderPath);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scopeKind, targetId, maxDepth, hideHeavy]);
+  }, [scopeKind, targetId, maxDepth, hideHeavy, selectedFolderPath]);
 
   const toggleExpand = (fullPath: string) => {
     setExpandedPaths((prev) => {
@@ -408,10 +423,23 @@ export const FolderTreesTab: React.FC<FolderTreesTabProps> = ({
                 onClick={() => {
                   setScopeKind('workspace');
                   setTargetId(p.id);
+                  setSelectedFolderPath('');
                 }}
+                title={p.workspacePaths.join('\n')}
               >
                 <div style={{ minWidth: 0, flex: 1 }}>
-                  <div className="truncate" style={{ fontWeight: 600 }}>{p.name}</div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+                    <span className="truncate" style={{ fontWeight: 600 }}>{p.name}</span>
+                    {p.workspacePaths.length > 1 && (
+                      <span
+                        className="badge info tabular"
+                        style={{ fontSize: 9, padding: '0 4px', lineHeight: '14px', flexShrink: 0 }}
+                        title={p.workspacePaths.join('\n')}
+                      >
+                        +{p.workspacePaths.length - 1}
+                      </span>
+                    )}
+                  </div>
                   <div className="stat-label mono truncate">{p.workspacePaths[0]}</div>
                 </div>
                 <span className="badge tabular">{p.conversationCount}</span>
@@ -483,11 +511,43 @@ export const FolderTreesTab: React.FC<FolderTreesTabProps> = ({
             </div>
             {treeResult && (
               <div className="toolbar">
+                {treeResult.roots.length > 1 && (
+                  <span className="badge success tabular">{treeResult.roots.length} roots</span>
+                )}
                 <span className="badge info tabular">{treeResult.totalItems} files</span>
                 <span className="badge warning tabular">{formatBytes(treeResult.totalBytes)}</span>
               </div>
             )}
           </div>
+
+          {selectedWorkspaceProject && selectedWorkspaceProject.workspacePaths.length > 1 && (
+            <div className="toolbar" style={{ flexWrap: 'wrap', gap: 6, marginBottom: 4 }}>
+              <button
+                type="button"
+                className={`btn sm ${selectedFolderPath === '' ? 'primary' : ''}`}
+                onClick={() => setSelectedFolderPath('')}
+              >
+                All Folders ({selectedWorkspaceProject.workspacePaths.length})
+              </button>
+              {selectedWorkspaceProject.workspacePaths.map((wp, idx) => {
+                const segs = wp.replace(/[\\/]+$/, '').split(/[\\/]/);
+                const shortName = segs[segs.length - 1] || wp;
+                const active = selectedFolderPath.toLowerCase() === wp.toLowerCase();
+                return (
+                  <button
+                    key={wp}
+                    type="button"
+                    className={`btn sm ${active ? 'primary' : ''}`}
+                    title={wp}
+                    onClick={() => setSelectedFolderPath(wp)}
+                  >
+                    <Folder size={11} /> {shortName}
+                    {idx === 0 ? ' (Primary)' : ''}
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
           <div className="toolbar">
             <select
@@ -543,7 +603,7 @@ export const FolderTreesTab: React.FC<FolderTreesTabProps> = ({
               type="button"
               className="btn sm primary"
               disabled={busy || loading}
-              onClick={() => void loadTree(scopeKind, targetId, maxDepth, hideHeavy)}
+              onClick={() => void loadTree(scopeKind, targetId, maxDepth, hideHeavy, selectedFolderPath)}
             >
               <RefreshCw size={12} /> {loading ? 'Scanning...' : 'Refresh'}
             </button>
